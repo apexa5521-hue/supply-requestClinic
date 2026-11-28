@@ -1331,6 +1331,51 @@ test('custody governance: a report keeps the tool in the clinic until received; 
   assert.throws(() => ask(1), /pending=1;left=0/);
 });
 
+test('instant swap: clinic gets a unit now, the reported one goes to the spare pool for repair and later serves as a ready spare; stats show who reports most', () => {
+  const { api, login, gas } = boot(g => {
+    g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price', 'Ownership', 'Serialized'], [
+      ['DENTAL FLOSS', 'Oral-B', 'Hygiene', 12.5, '', ''], ['Handpiece Low Speed', 'NSK', 'Handpiece', 1500, 'عهدة', 'نعم']]);
+  });
+  const n = login('سارة', '1111'), p = login('علي', '3333'), a = login('المدير', '1234');
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  api(p, 'setClinicStandard', 'عيادة الأسنان 1', 'Handpiece Low Speed', 2);
+  api(p, 'issueAssets', { clinic: 'عيادة الأسنان 1', item: 'Handpiece Low Speed', serials: ['S-1', 'S-2'] });
+  const hp = () => api(n, 'getClinicAssets', { clinic: 'عيادة الأسنان 1' })[0].items.find(i => i.item === 'Handpiece Low Speed');
+  const report = serial => { const t = api(n, 'reportAsset', { assetId: hp().assets.find(x => x.serial === serial).id, problem: 'خربانة', photo: PNG }); api(p, 'updateAssetTicket', t.id, 'receive', { photo: PNG }); return t; };
+  const t1 = report('S-1');
+  // قبل الاستلام لا استبدال
+  throwsCode(() => api(p, 'updateAssetTicket', api(n, 'reportAsset', { assetId: hp().assets.find(x => x.serial === 'S-2').id, problem: 'خربانة', photo: PNG }).id, 'swap', { serial: 'X' }), 'ERR_BAD_TRANSITION');
+  throwsCode(() => api(p, 'updateAssetTicket', t1.id, 'swap', {}), 'ERR_SERIAL_REQUIRED');
+  const tk = api(p, 'updateAssetTicket', t1.id, 'swap', { serial: 'N-9', vendor: 'شركة الصيانة' });
+  assert.equal(tk.status, 'استُبدلت فوراً'); assert.ok(!tk.open && tk.replacement);
+  assert.deepEqual((x => [x.inClinic, x.away, x.shortage])(hp()), [2, 0, 0], 'clinic stays at its standard');
+  assert.ok(hp().assets.some(x => x.serial === 'N-9' && x.status === 'في العيادة'));
+  let pool = api(p, 'getSparePool');
+  assert.deepEqual(pool.repair.map(x => [x.serial, x.from]), [['S-1', 'عيادة الأسنان 1']]);
+  // تصلّحت ← احتياطي جاهز + التكلفة على البلاغ
+  pool = api(p, 'sparePoolAction', { action: 'ready', assetId: pool.repair[0].id, cost: 300 });
+  assert.deepEqual([pool.repair.length, pool.ready.map(x => x.serial)], [0, ['S-1']]);
+  assert.equal(api(p, 'getAssetTicket', t1.id).repairCost, 300);
+  // البلاغ التالي يُستبدل من الاحتياطي الجاهز
+  const t2 = api(p, 'getAssetTickets', {}).find(t => t.serial === 'S-2');
+  api(p, 'updateAssetTicket', t2.id, 'receive', { photo: PNG });
+  throwsCode(() => api(p, 'updateAssetTicket', t2.id, 'swap', { spareId: 'AST-999' }), 'ERR_SPARE_NOT_READY');
+  api(p, 'updateAssetTicket', t2.id, 'swap', { spareId: pool.ready[0].id });
+  assert.deepEqual(hp().assets.map(x => x.serial).sort(), ['N-9', 'S-1'], 'the repaired unit now serves the clinic');
+  pool = api(p, 'getSparePool');
+  assert.deepEqual([pool.ready.length, pool.repair.map(x => x.serial)], [0, ['S-2']]);
+  api(p, 'sparePoolAction', { action: 'damaged', assetId: pool.repair[0].id });
+  assert.equal(api(p, 'getSparePool').repair.length, 0);
+  // المؤشرات: من بلّغ وعن أي أداة، وأكثر عيادة × أداة
+  const st = api(a, 'getAssetStats', {});
+  assert.deepEqual(st.byNurse.map(b => [b.name, b.tickets, b.swapped, b.topItem]), [['سارة', 2, 2, 'Handpiece Low Speed']]);
+  assert.deepEqual(st.byClinicItem.map(b => [b.clinic, b.item, b.tickets]), [['عيادة الأسنان 1', 'Handpiece Low Speed', 2]]);
+  assert.equal(st.summary.swapped, 2);
+  api(p, 'sparePoolAction', { action: 'add', item: 'Handpiece Low Speed', serial: 'SP-1' });
+  assert.deepEqual(api(p, 'getSparePool').ready.map(x => x.serial), ['SP-1']);
+  throwsCode(() => api(n, 'getSparePool'), 'ERR_FORBIDDEN');
+});
+
 test('custody report works before the clinic inventory is registered: the unit is registered automatically with the ticket', () => {
   const { api, login, gas } = boot();
   const n = login('سارة', '1111'), p = login('علي', '3333');

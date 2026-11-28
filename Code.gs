@@ -838,6 +838,8 @@ const API_ = {
   updateAsset:               { screens: ['procurement'], perm: 'users', fn: updateAsset_ },
   deleteAsset:               { screens: ['procurement'], perm: 'users', fn: deleteAsset_ },
   updateAssetTicket:         { screens: ['procurement'], fn: updateAssetTicket_ },
+  getSparePool:              { screens: ['procurement'], fn: getSparePool_ },
+  sparePoolAction:           { screens: ['procurement'], fn: sparePoolAction_ },
   setAssetTicketCost:        { screens: ['procurement'], perm: 'finance', fn: setAssetTicketCost_ },
   nudgeProcurement:          { screens: [], perm: 'monitor', fn: nudgeProcurement_ },
   // البوكسات
@@ -9140,9 +9142,11 @@ function getLabStats_(user, opts) {
  *  المعيار لكل عيادة (ClinicStandards) ← الصرف (Assets، سطر لكل رقم تسلسلي) ←
  *  بلاغ الممرضة (AssetTickets) ← التموين: استلام بصورة الحالة ← قابلة للتصليح / تالفة / مفقودة ← بديل يدوي
  * ===================================================================== */
-const AS_ST = { IN: 'في العيادة', REPORTED: 'مُبلَّغ عنها — في العيادة', SENT: 'مُرسلة للتموين', REPAIR: 'قيد الصيانة', DAMAGED: 'تالفة', LOST: 'مفقودة' };
-const TK_ST = { NEW: 'بلاغ جديد', RECEIVED: 'استلمها التموين', REPAIR: 'قيد الصيانة', RETURNED: 'رجعت للعيادة', DAMAGED: 'تالفة', LOST: 'مفقودة' };
+const AS_ST = { IN: 'في العيادة', REPORTED: 'مُبلَّغ عنها — في العيادة', SPARE: 'احتياطي جاهز', SENT: 'مُرسلة للتموين', REPAIR: 'قيد الصيانة', DAMAGED: 'تالفة', LOST: 'مفقودة' };
+const TK_ST = { NEW: 'بلاغ جديد', RECEIVED: 'استلمها التموين', REPAIR: 'قيد الصيانة', RETURNED: 'رجعت للعيادة', SWAPPED: 'استُبدلت فوراً', DAMAGED: 'تالفة', LOST: 'مفقودة' };
 const TK_OPEN = [TK_ST.NEW, TK_ST.RECEIVED, TK_ST.REPAIR];
+/** المخزون الاحتياطي للتموين: القطع المستبدَلة (تحت التصليح ثم جاهزة) والاحتياطي — خارج عهدة أي عيادة */
+const SPARE_POOL_ = 'المخزون الاحتياطي';
 const ASSET_PROBLEMS = ['خربانة', 'كفاءتها متدنية', 'مفقودة', 'أخرى'];
 
 function isAssetOwnership_(v) { return /عهد|asset|company|شركة|custody/i.test(str_(v)); }
@@ -9853,6 +9857,95 @@ function resolveReportAsset_(user, payload, allowed) {
 }
 
 /**
+ * استبدال فوري: العيادة تأخذ قطعة الآن (من الاحتياطي الجاهز أو قطعة جديدة برقمها) وتصير عهدتها الأساسية،
+ * والقطعة المُبلَّغ عنها تنتقل للمخزون الاحتياطي «قيد الصيانة» — تُصلح فتصير احتياطياً جاهزاً، أو تتلف فتخرج.
+ * عدد العيادة يبقى مطابقاً للمعيار، والبلاغ يُغلق للعيادة ويبقى مرتبطاً بالقطعتين.
+ */
+function swapAssetTicket_(user, id, data) {
+  data = data || {};
+  const spareId = str_(data.spareId), serial = clean_(data.serial, 80), vendor = clean_(data.vendor, 120), note = clean_(data.note, 500);
+  const out = withLock_(function () {
+    const tt = read_('AssetTickets');
+    const tk = tt.rows.filter(function (r) { return str_(r.TicketID) === str_(id); })[0];
+    if (!tk) throw new Error('ERR_NOT_FOUND');
+    if ([TK_ST.RECEIVED, TK_ST.REPAIR].indexOf(str_(tk.Status)) === -1) throw new Error('ERR_BAD_TRANSITION');
+    const item = str_(tk.Item), cat = assetCatalog_()[item] || {};
+    const at = read_('Assets');
+    const orig = at.rows.filter(function (r) { return str_(r.AssetID) === str_(tk.AssetID); })[0];
+    if (!orig) throw new Error('ERR_NOT_FOUND');
+    const now = new Date(), clinic = str_(tk.Clinic), branch = str_(tk.Branch) || str_(orig.Branch);
+    let newId;
+    if (spareId) {
+      const sp = at.rows.filter(function (r) { return str_(r.AssetID) === spareId; })[0];
+      if (!sp || str_(sp.Clinic) !== SPARE_POOL_ || str_(sp.Status) !== AS_ST.SPARE || str_(sp.Item) !== item) throw new Error('ERR_SPARE_NOT_READY');
+      newId = spareId;
+      setMany_(at, [{ row: sp, obj: { Clinic: clinic, Branch: branch, Qty: 1, Status: AS_ST.IN, TicketID: '', Doctor: str_(orig.Doctor), Notes: [str_(sp.Notes), 'بديل فوري للبلاغ ' + id].filter(String).join(' — '), UpdatedAt: now, UpdatedBy: user.name } }]);
+    } else {
+      if (cat.serialized && !serial) throw new Error('ERR_SERIAL_REQUIRED:' + item);
+      if (serial && at.rows.some(function (r) { return str_(r.Item) === item && str_(r.Serial).toLowerCase() === serial.toLowerCase() && [AS_ST.DAMAGED, AS_ST.LOST].indexOf(str_(r.Status)) === -1; })) throw new Error('ERR_SERIAL_EXISTS:' + serial);
+      newId = reserveId_('AST-', function (prefix) { return maxSeq_(freshTable_('Assets').rows, 'AssetID', prefix); }).id;
+      append_('Assets', { AssetID: newId, Item: item, Serial: serial, Clinic: clinic, Branch: branch, Qty: 1, Status: AS_ST.IN, IssuedAt: now, IssuedBy: user.name,
+        Cost: cat.price || 0, Doctor: str_(orig.Doctor), Notes: 'بديل فوري للبلاغ ' + id, UpdatedAt: now, UpdatedBy: user.name });
+    }
+    setMany_(read_('Assets'), [{ row: read_('Assets').rows.filter(function (r) { return str_(r.AssetID) === str_(tk.AssetID); })[0],
+      obj: { Clinic: SPARE_POOL_, Status: AS_ST.REPAIR, Doctor: '', Notes: [str_(orig.Notes), 'استُبدلت من ' + clinic + ' (البلاغ ' + id + ')'].filter(String).join(' — '), UpdatedAt: now, UpdatedBy: user.name } }]);
+    setMany_(tt, [{ row: tk, obj: { Status: TK_ST.SWAPPED, Decision: 'استبدال فوري', DecidedAt: now, ClosedAt: now, ReplacementAssetID: newId,
+      RepairVendor: vendor || str_(tk.RepairVendor), InspectNote: [str_(tk.InspectNote), note].filter(String).join(' · '), UpdatedBy: user.name } }]);
+    issueSync_(str_(id), TK_ST.SWAPPED, note, user.name);
+    logAction_(str_(id), 'عهدة — استبدال فوري: ' + item + ' لـ ' + clinic + ' (' + (spareId ? 'من الاحتياطي ' : 'قطعة جديدة ') + newId + ') · الأصلية للمخزون الاحتياطي قيد الصيانة', user.name);
+    return { nurse: str_(tk.Nurse), item: item, newId: newId };
+  });
+  nk_('asset'); notifyUser_(out.nurse, 'تم استبدال الأداة فوراً - ' + id, 'الأداة: ' + out.item + '\nصُرفت لعيادتك قطعة بديلة (' + out.newId + ') بدل المُبلَّغ عنها.');
+  return getAssetTicket_(user, id);
+}
+
+/** المخزون الاحتياطي: قيد الصيانة + جاهز، مع البلاغ المرتبط */
+function getSparePool_(user) {
+  const tks = {};
+  read_('AssetTickets').rows.forEach(function (r) { if (str_(r.TicketID)) tks[str_(r.TicketID)] = r; });
+  const list = read_('Assets').rows.map(mapAsset_).filter(function (a) { return a.id && a.clinic === SPARE_POOL_ && [AS_ST.REPAIR, AS_ST.SPARE].indexOf(a.status) !== -1; })
+    .map(function (a) { const tk = tks[a.ticket]; return Object.assign(a, { from: tk ? str_(tk.Clinic) : '', vendor: tk ? str_(tk.RepairVendor) : '' }); });
+  return { repair: list.filter(function (a) { return a.status === AS_ST.REPAIR; }), ready: list.filter(function (a) { return a.status === AS_ST.SPARE; }), items: Object.keys(assetCatalog_()) };
+}
+/** التموين: القطعة في الاحتياطي تصلّحت (جاهزة + التكلفة) أو تلفت (تخرج + الخسارة)، أو إضافة قطعة احتياطية */
+function sparePoolAction_(user, payload) {
+  payload = payload || {};
+  const action = str_(payload.action), now = new Date();
+  const money = function (v) { if (v === undefined || v === null || v === '') return null; const n = num_(v); if (!(n >= 0 && n <= PRICE_MAX)) throw new Error('ERR_BAD_PRICE'); return round2_(n); };
+  withLock_(function () {
+    const at = read_('Assets');
+    if (action === 'add') {
+      const item = str_(payload.item), cat = assetCatalog_()[item];
+      if (!cat) throw new Error('ERR_NOT_ASSET');
+      const serial = clean_(payload.serial, 80);
+      if (cat.serialized && !serial) throw new Error('ERR_SERIAL_REQUIRED:' + item);
+      if (serial && at.rows.some(function (r) { return str_(r.Item) === item && str_(r.Serial).toLowerCase() === serial.toLowerCase() && [AS_ST.DAMAGED, AS_ST.LOST].indexOf(str_(r.Status)) === -1; })) throw new Error('ERR_SERIAL_EXISTS:' + serial);
+      const id = reserveId_('AST-', function (prefix) { return maxSeq_(freshTable_('Assets').rows, 'AssetID', prefix); }).id;
+      append_('Assets', { AssetID: id, Item: item, Serial: serial, Clinic: SPARE_POOL_, Branch: '', Qty: 1, Status: AS_ST.SPARE, IssuedAt: now, IssuedBy: user.name,
+        Cost: money(payload.cost) !== null ? money(payload.cost) : cat.price || 0, Notes: 'احتياطي', UpdatedAt: now, UpdatedBy: user.name });
+      logAction_('', 'إضافة قطعة للمخزون الاحتياطي: ' + item + (serial ? ' #' + serial : ''), user.name);
+      return;
+    }
+    const row = at.rows.filter(function (r) { return str_(r.AssetID) === str_(payload.assetId); })[0];
+    if (!row || str_(row.Clinic) !== SPARE_POOL_) throw new Error('ERR_NOT_FOUND');
+    if (action !== 'ready' && action !== 'damaged') throw new Error('ERR_BAD_ACTION');
+    if (str_(row.Status) !== AS_ST.REPAIR) throw new Error('ERR_BAD_TRANSITION');
+    const cost = money(payload.cost), loss = money(payload.loss), note = clean_(payload.note, 300);
+    setMany_(at, [{ row: row, obj: { Status: action === 'ready' ? AS_ST.SPARE : AS_ST.DAMAGED, Notes: [str_(row.Notes), note].filter(String).join(' — '), UpdatedAt: now, UpdatedBy: user.name } }]);
+    // التكلفة/الخسارة تُسجّل على البلاغ الأصلي — تظهر في المؤشرات وللمالية
+    const tt = read_('AssetTickets'), tk = tt.rows.filter(function (r) { return str_(r.TicketID) === str_(row.TicketID); })[0];
+    if (tk) {
+      const o = { UpdatedBy: user.name };
+      if (action === 'ready') { if (cost !== null) o.RepairCost = cost; o.ReturnedAt = now; if (payload.vendor) o.RepairVendor = clean_(payload.vendor, 120); }
+      else o.LossValue = loss !== null ? loss : price_(row.Cost) || 0;
+      setMany_(tt, [{ row: tk, obj: o }]);
+    }
+    logAction_(str_(row.TicketID), 'المخزون الاحتياطي — ' + (action === 'ready' ? 'تصلّحت وصارت احتياطياً جاهزاً' : 'تالفة') + ': ' + str_(row.Item) + (str_(row.Serial) ? ' #' + str_(row.Serial) : '') + (cost !== null ? ' · تكلفة ' + cost : ''), user.name);
+  });
+  return getSparePool_(user);
+}
+
+/**
  * التموين يحدّث البلاغ: action =
  *  receive (استلام + صورة الحالة إلزامية + ملاحظة) · repair (قابلة للتصليح: الجهة + التكلفة) ·
  *  return (رجعت للعيادة بعد التصليح: التكلفة النهائية) · damaged (تالفة: قيمة الخسارة) · lost (مفقودة) · note (صورة/ملاحظة إضافية)
@@ -9864,6 +9957,7 @@ function updateAssetTicket_(user, id, action, data) {
     receive: [TK_ST.NEW], repair: [TK_ST.RECEIVED], 'return': [TK_ST.REPAIR],
     damaged: [TK_ST.RECEIVED, TK_ST.REPAIR], lost: [TK_ST.NEW, TK_ST.RECEIVED], note: TK_OPEN
   };
+  if (action === 'swap') return swapAssetTicket_(user, id, data);
   if (!flow[action]) throw new Error('ERR_BAD_ACTION');
   if (action === 'receive' && !data.photo) throw new Error('ERR_PHOTO_REQUIRED');
   const money = function (v) {
@@ -9959,20 +10053,24 @@ function getAssetStats_(user, opts) {
   const inRange = function (d) { const ms = toMs_(d); return (!from || ms >= from.getTime()) && (!to || ms <= to.getTime()); };
   const tickets = read_('AssetTickets').rows.filter(function (r) { return str_(r.TicketID); }).map(mapTicket_)
     .filter(function (tk) { return inRange(tk.date) && (!branch || tk.branch === branch); });
-  function bucket() { return { tickets: 0, open: 0, repaired: 0, damaged: 0, lost: 0, repairCost: 0, lossValue: 0 }; }
+  function bucket() { return { tickets: 0, open: 0, repaired: 0, swapped: 0, damaged: 0, lost: 0, repairCost: 0, lossValue: 0 }; }
   function add(b, tk) {
     b.tickets++;
     if (tk.open) b.open++;
     if (tk.status === TK_ST.RETURNED || tk.status === TK_ST.REPAIR) b.repaired++;
+    if (tk.status === TK_ST.SWAPPED) b.swapped++;
     if (tk.status === TK_ST.DAMAGED) b.damaged++;
     if (tk.status === TK_ST.LOST) b.lost++;
     b.repairCost = round2_(b.repairCost + tk.repairCost);
     b.lossValue = round2_(b.lossValue + tk.lossValue);
   }
-  const sum = bucket(), byClinic = {}, byItem = {}, byBranch = {}, bySerial = {}, problems = {};
+  const sum = bucket(), byClinic = {}, byItem = {}, byBranch = {}, bySerial = {}, problems = {}, byNurse = {}, combo = {};
   tickets.forEach(function (tk) {
-    [sum, byClinic[tk.clinic] = byClinic[tk.clinic] || bucket(), byItem[tk.item] = byItem[tk.item] || bucket(), byBranch[tk.branch || '—'] = byBranch[tk.branch || '—'] || bucket()]
+    const ck = tk.clinic + ' · ' + tk.item;
+    [sum, byClinic[tk.clinic] = byClinic[tk.clinic] || bucket(), byItem[tk.item] = byItem[tk.item] || bucket(), byBranch[tk.branch || '—'] = byBranch[tk.branch || '—'] || bucket(),
+      byNurse[tk.nurse || '—'] = byNurse[tk.nurse || '—'] || Object.assign(bucket(), { clinics: {}, items: {} }), combo[ck] = combo[ck] || Object.assign(bucket(), { clinic: tk.clinic, item: tk.item, branch: tk.branch })]
       .forEach(function (b) { add(b, tk); });
+    const nb = byNurse[tk.nurse || '—']; nb.clinics[tk.clinic] = 1; nb.items[tk.item] = (nb.items[tk.item] || 0) + 1;
     if (tk.serial) { const k = tk.item + ' #' + tk.serial; (bySerial[k] = bySerial[k] || { item: tk.item, serial: tk.serial, clinic: tk.clinic, count: 0, cost: 0 }); bySerial[k].count++; bySerial[k].cost = round2_(bySerial[k].cost + tk.repairCost + tk.lossValue); }
     problems[tk.problem] = (problems[tk.problem] || 0) + 1;
   });
@@ -9986,6 +10084,9 @@ function getAssetStats_(user, opts) {
   return {
     from: from, to: to, generatedAt: new Date(), summary: Object.assign(sum, { units: assets.filter(function (a) { return a.status !== AS_ST.DAMAGED && a.status !== AS_ST.LOST; }).reduce(function (x, a) { return x + a.qty; }, 0), activeValue: activeValue, shortageUnits: shortages.reduce(function (x, s) { return x + s.shortage; }, 0) }),
     byClinic: list(byClinic), byItem: list(byItem), byBranch: list(byBranch),
+    // من يبلّغ أكثر (وعن أي أداة) وأكثر عيادة × أداة تكراراً — لمعالجة السبب (استخدام، تعقيم، جودة الأداة)
+    byNurse: list(byNurse).map(function (b) { const it = Object.keys(b.items).sort(function (x, y) { return b.items[y] - b.items[x]; }); b.clinics = Object.keys(b.clinics); b.topItem = it[0] || ''; b.items = it; return b; }).sort(function (a, b) { return b.tickets - a.tickets || b.total - a.total; }),
+    byClinicItem: list(combo).sort(function (a, b) { return b.tickets - a.tickets || b.total - a.total; }).slice(0, 20),
     serials: Object.keys(bySerial).map(function (k) { return bySerial[k]; }).filter(function (x) { return x.count > 1; }).sort(function (a, b) { return b.count - a.count || b.cost - a.cost; }).slice(0, 15),
     problems: Object.keys(problems).map(function (k) { return { problem: k, count: problems[k] }; }).sort(function (a, b) { return b.count - a.count; }),
     shortages: shortages.sort(function (a, b) { return b.shortage - a.shortage; }), tickets: tickets
