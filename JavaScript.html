@@ -8827,6 +8827,9 @@ VIEWS.users = {
   render() {
     return '<section class="card"><div class="card-head"><h2>' + icon('users') + esc(t('users_list')) + ' <span class="count-pill" id="uCount">…</span></h2>' +
       '<div class="row-wrap"><div class="input-icon" style="width:240px">' + icon('search') + '<input class="input" data-input="userQ" value="' + esc(S.admin.q) + '" placeholder="' + esc(t('search_users')) + '"></div>' +
+      '<select class="select" id="uRoleF" data-change="userRoleF" style="width:auto" aria-label="' + esc(t('role')) + '"></select>' +
+      '<select class="select" id="uDepF" data-change="userDepF" style="width:auto" aria-label="' + esc(t('usr_spec')) + '"><option value="">' + esc(t('usr_all_specs')) + '</option><option value="أسنان"' + (S.admin.dep === 'أسنان' ? ' selected' : '') + '>' + esc(t('dept_dental_staff')) + '</option><option value="جلدية"' + (S.admin.dep === 'جلدية' ? ' selected' : '') + '>' + esc(t('dept_derma_staff')) + '</option></select>' +
+      '<button class="btn btn-soft" data-act="usersXlsx">' + icon('file', 'i-sm') + esc(t('usr_xlsx')) + '</button>' +
       '<button class="btn btn-primary" data-act="userNew">' + icon('plus', 'i-sm') + esc(t('add_user')) + '</button></div></div>' +
       '<div class="card-body stack">' + (S.hasAdmin ? '' : '<div class="alert danger"><span class="alert-ic">' + icon('shield') + '</span><span><b>' + esc(t('no_admin_title')) + '</b> ' + esc(t('no_admin_hint')) + '</span></div>') +
       '<div id="uLinks"></div><div id="uTable"><div class="skel" style="height:120px"></div></div></div></section>' +
@@ -8918,9 +8921,38 @@ function renderDoctorLinks() {
     : '';
 }
 ACT.userQ = debounce(el => { S.admin.q = el.value.trim().toLowerCase(); renderUsers(); }, 120);
+ACT.userRoleF = el => { S.admin.role = el.value; renderUsers(); };
+ACT.userDepF = el => { S.admin.dep = el.value; renderUsers(); };
+/* تخصص الحساب: القسم المحدد له، وإلا من نوع عيادته */
+function userSpec(u) {
+  if (u.department) return u.department;
+  const ds = String(u.clinic || '').split(',').map(c => clinicDeptOf(c.trim()) || deptOfText(c)).filter(Boolean);
+  return ds.length ? ds.filter((d, i) => ds.indexOf(d) === i).join(' / ') : '';
+}
+function usersFiltered() {
+  return S.admin.users.filter(u => (!S.admin.q || (u.name + ' ' + u.role + ' ' + u.clinic + ' ' + u.email).toLowerCase().indexOf(S.admin.q) !== -1) &&
+    (!S.admin.role || u.role === S.admin.role) && (!S.admin.dep || userSpec(u).indexOf(S.admin.dep) !== -1));
+}
+ACT.usersXlsx = () => {
+  const list = usersFiltered();
+  if (!list.length) return toast(t('no_match'), 'warning');
+  const head = [t('name'), t('role'), t('usr_spec'), t('branch'), t('clinic'), t('usr_doctors')];
+  const data = list.map(u => [u.name, u.role, userSpec(u) ? userSpec(u).split(' / ').map(d => d === 'أسنان' ? t('dept_dental_staff') : d === 'جلدية' ? t('dept_derma_staff') : d).join(' / ') : '', u.branch || '', u.clinic || '', (u.doctors || u.linked || []).join('، ')]);
+  const blob = xlsxBlob(t('nav_users').slice(0, 30), head, data, [26, 16, 14, 14, 30, 36]);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = 'masarx-users' + (S.admin.role ? '-' + S.admin.role : '') + (S.admin.dep ? '-' + (S.admin.dep === 'جلدية' ? 'derma' : 'dental') : '') + '-' + todayStr() + '.xlsx';
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+};
 function renderUsers() {
-  const list = S.admin.users.filter(u => !S.admin.q || (u.name + ' ' + u.role + ' ' + u.clinic + ' ' + u.email).toLowerCase().indexOf(S.admin.q) !== -1);
-  $('#uCount').textContent = S.admin.users.length;
+  const rf = $('#uRoleF');
+  if (rf) {
+    const cnt = {}; S.admin.users.forEach(u => { cnt[u.role] = (cnt[u.role] || 0) + 1; });
+    const roles = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]);
+    if (S.admin.role && !cnt[S.admin.role]) S.admin.role = '';
+    rf.innerHTML = '<option value="">' + esc(t('usr_all_roles', { n: S.admin.users.length })) + '</option>' + roles.map(r => '<option value="' + esc(r) + '"' + (S.admin.role === r ? ' selected' : '') + '>' + esc(r + ' (' + cnt[r] + ')') + '</option>').join('');
+  }
+  const list = usersFiltered();
+  $('#uCount').textContent = (S.admin.role || S.admin.dep || S.admin.q) ? list.length + ' / ' + S.admin.users.length : S.admin.users.length;
   $('#uTable').innerHTML = list.length ? '<div class="table-wrap"><table class="table"><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('role')) + '</th><th>' + esc(t('clinic')) + '</th><th>' + esc(t('email')) + '</th><th></th></tr></thead><tbody>' +
     list.map(u => '<tr><td><div class="row" style="gap:10px"><span class="avatar" style="width:30px;height:30px;border-radius:9px;font-size:12px">' + esc(initials(u.name)) + '</span><b>' + esc(u.name) + '</b></div></td>' +
       '<td><span class="badge" style="--tone:' + (SCREEN_TONE[u.screen] || 'var(--t-gray)') + '"><i class="dot"></i>' + esc(u.role) + '</span>' + (u.branch ? ' ' + branchTag(u.branch) : '') + (u.department && u.screen !== 'nurse' ? ' ' + deptTag(u.department, true) : '') + ((u.screen === 'doctor' || u.screen === 'branch') && u.priceView === 'all' ? ' <span class="tag pv">' + icon('cart') + esc(t('pv_all')) + '</span>' : '') + '</td>' +
@@ -11199,6 +11231,8 @@ printReport = function(html) {
     else if (b.dataset.x === 'share') { const f = exReportFile(html); if (exCanShare(f)) exShare(f).catch(er => toast(errMsg(er), 'error')); else window.open(URL.createObjectURL(f), '_blank'); }
   });
 };
+Object.assign(I18N.ar, { usr_spec: 'التخصص', usr_all_specs: 'كل التخصصات', usr_all_roles: 'كل الأدوار ({n})', usr_xlsx: 'تصدير Excel', usr_doctors: 'الأطباء المرتبطون' });
+Object.assign(I18N.en, { usr_spec: 'Specialty', usr_all_specs: 'All specialties', usr_all_roles: 'All roles ({n})', usr_xlsx: 'Export Excel', usr_doctors: 'Linked doctors' });
 Object.assign(I18N.ar, { cmp_dept_dental: 'بلاغات الأسنان', cmp_dept_derma: 'بلاغات الجلدية', cmp_dept_other: 'بلاغات أخرى' });
 Object.assign(I18N.en, { cmp_dept_dental: 'Dental tickets', cmp_dept_derma: 'Dermatology tickets', cmp_dept_other: 'Other tickets' });
 /* ---------- الطارئ والشهري (التقارير): كم طارئ وكم شهري لكل طبيب / عيادة / فرع، وأكثر أصناف الطارئ ---------- */

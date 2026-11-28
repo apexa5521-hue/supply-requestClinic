@@ -1499,6 +1499,17 @@ function log(msg) { console.log('  ✔ ' + msg); }
   await openView(page, 'users');
   await page.waitForSelector('#uTable table');
   await shot(page, 'admin-users');
+  { // فرز الحسابات حسب الدور + تصدير Excel (الاسم والتخصص)
+    const nurseRole = await page.evaluate(() => (S.roles.find(r => r.screen === 'nurse') || {}).name);
+    const nN = await page.evaluate(r => S.admin.users.filter(u => u.role === r).length, nurseRole);
+    await page.selectOption('#uRoleF', nurseRole);
+    await page.waitForFunction(n => document.querySelectorAll('#uTable tbody tr').length === n, nN);
+    expect(nN > 0 && (await page.textContent('#uCount')).startsWith(nN + ' /'), 'users filtered by role (nurses: ' + nN + ')');
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-act="usersXlsx"]')]);
+    expect(/masarx-users-.+\.xlsx$/.test(dl.suggestedFilename()), 'users Excel export by role: ' + dl.suggestedFilename());
+    await page.selectOption('#uRoleF', '');
+    await page.waitForFunction(() => !(document.querySelector('#uCount').textContent || '').includes('/'));
+  }
   await page.click('[data-act="userNew"]');
   await page.fill('#uName', 'هند');
   await page.fill('#uPass', '7777');
