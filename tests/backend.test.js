@@ -1096,13 +1096,13 @@ test('custody: standard per clinic, issue with serial numbers, nurse report with
   throwsCode(() => api(p, 'deleteAsset', lsAsset.id), 'ERR_ASSET_OPEN_TICKET');
   throwsCode(() => api(p, 'updateAsset', lsAsset.id, { clinic: 'عيادة الجلدية 1' }), 'ERR_ASSET_OPEN_TICKET');
   ca = api(n, 'getClinicAssets', { clinic: 'عيادة الأسنان 1' })[0];
-  assert.deepEqual((x => [x.inClinic, x.away, x.shortage])(ca.items.find(i => i.item === 'Handpiece Low Speed')), [3, 1, 2], 'sent tool leaves the clinic count');
+  assert.deepEqual((x => [x.inClinic, x.reported, x.away, x.shortage])(ca.items.find(i => i.item === 'Handpiece Low Speed')), [4, 1, 0, 1], 'reported tool stays in the clinic count until procurement receives it');
   assert.ok(api(p, 'getAlerts').some(al => al.code === 'alert_asset_new'));
   // أداة بكمية بدون رقم تسلسلي: قطعة تُفصل
   const cl = ca.items.find(i => i.item === 'Curing Light').assets[0];
   const t2 = api(n, 'reportAsset', { assetId: cl.id, problem: 'كفاءتها متدنية', description: 'الضوء ضعيف' });
   ca = api(n, 'getClinicAssets', { clinic: 'عيادة الأسنان 1' })[0];
-  assert.deepEqual((x => [x.inClinic, x.away])(ca.items.find(i => i.item === 'Curing Light')), [1, 1]);
+  assert.deepEqual((x => [x.inClinic, x.reported, x.away])(ca.items.find(i => i.item === 'Curing Light')), [2, 1, 0], 'one unit split off and reported, still in the clinic');
   // who sees tickets and custody: the nurse who reported, the clinic's doctor, procurement / management — not every nurse
   {
     const ut = gas.ss.getSheetByName('Users'), uh = ut._data[0];
@@ -1164,7 +1164,9 @@ test('custody: standard per clinic, issue with serial numbers, nurse report with
   const d = login('د. خالد', '4444');
   assert.deepEqual(api(d, 'getClinicAssets', {}).map(c => c.clinic), ['عيادة الأسنان 1']);
   throwsCode(() => api(d, 'reportAsset', { assetId: cl.id, problem: 'أخرى', description: 'x' }), 'ERR_FORBIDDEN');
-  // أصناف العهدة لا تُحسب على الطبيب
+  // أصناف العهدة لا تُحسب على الطبيب (العيادة عندها 2 والمعيار 1 → الطلب مرفوض حتى يُرفع المعيار)
+  throwsCode(() => api(n, 'createRequest', { doctor: 'د. خالد', type: 'شهري', items: [{ name: 'Curing Light', qty: 1 }] }), 'ERR_ASSET_OVER_STD');
+  api(p, 'setClinicStandard', 'عيادة الأسنان 1', 'Curing Light', 3);
   const req = api(n, 'createRequest', { doctor: 'د. خالد', type: 'شهري', items: [{ name: 'DENTAL FLOSS', qty: 2 }, { name: 'Curing Light', qty: 1 }] });
   receiveAll(gas, ctx); // القيمة على المستلم فعلاً
   const rep = api(a, 'getDoctorReport', { doctor: 'د. خالد' });
@@ -1298,6 +1300,37 @@ test('departments: dental/derma consumables, requests take the clinic department
   assert.ok(ids(pd).includes(derma));
 });
 
+test('custody governance: a report keeps the tool in the clinic until received; requests capped by the standard; damaged opens a linked replacement', () => {
+  const { api, login, gas } = boot(g => {
+    g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price', 'Ownership', 'Serialized'], [
+      ['DENTAL FLOSS', 'Oral-B', 'Hygiene', 12.5, '', ''], ['Handpiece Low Speed', 'NSK', 'Handpiece', 1500, 'عهدة', 'نعم']]);
+  });
+  const n = login('سارة', '1111'), p = login('علي', '3333');
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  api(p, 'setClinicStandard', 'عيادة الأسنان 1', 'Handpiece Low Speed', 2);
+  api(p, 'issueAssets', { clinic: 'عيادة الأسنان 1', item: 'Handpiece Low Speed', serials: ['G-1', 'G-2'] });
+  const hp = () => api(n, 'getClinicAssets', { clinic: 'عيادة الأسنان 1' })[0].items.find(i => i.item === 'Handpiece Low Speed');
+  const ask = q => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. خالد', type: 'شهري', items: [{ name: 'Handpiece Low Speed', qty: q }] });
+  // مطابق للمعيار: لا يُقبل طلب إضافي
+  let e = (() => { try { ask(1); } catch (x) { return String(x.message); } })();
+  assert.match(e, /^ERR_ASSET_OVER_STD:item=Handpiece Low Speed;.*std=2;have=2;pending=0;left=0/);
+  // البلاغ: تبقى في العيادة ولا نقص
+  const g1 = hp().assets.find(a => a.serial === 'G-1');
+  const tk = api(n, 'reportAsset', { assetId: g1.id, problem: 'خربانة', photo: PNG });
+  assert.deepEqual((x => [x.inClinic, x.reported, x.away, x.shortage])(hp()), [2, 1, 0, 0], 'reported ≠ shortage');
+  // التموين يستلم الأداة: تخرج من العيادة (نقص ظاهر) لكن لا يُطلب بديل وهي تحت الفحص/التصليح
+  api(p, 'updateAssetTicket', tk.id, 'receive', { photo: PNG });
+  assert.deepEqual((x => [x.inClinic, x.away, x.shortage, x.canOrder])(hp()), [1, 1, 1, 0]);
+  assert.throws(() => ask(1), /ERR_ASSET_OVER_STD/, 'no replacement while it is being checked');
+  // تالفة: تفتح مجال تعويض قطعة واحدة فقط، ويُربط الطلب بالبلاغ
+  api(p, 'updateAssetTicket', tk.id, 'damaged', {});
+  assert.throws(() => ask(2), /left=1/, 'only what the standard allows');
+  const r = ask(1);
+  assert.ok(rows(gas, 'Comments').some(c => c.RequestID === r.id && /تعويض عهدة: Handpiece Low Speed عن البلاغ/.test(c.Message) && c.Message.includes(tk.id)), 'request linked to the ticket');
+  // طلب مفتوح يحجز المكان: طلب ثانٍ مرفوض
+  assert.throws(() => ask(1), /pending=1;left=0/);
+});
+
 test('custody report works before the clinic inventory is registered: the unit is registered automatically with the ticket', () => {
   const { api, login, gas } = boot();
   const n = login('سارة', '1111'), p = login('علي', '3333');
@@ -1307,7 +1340,7 @@ test('custody report works before the clinic inventory is registered: the unit i
   const t1 = api(n, 'reportAsset', { clinic: 'عيادة الأسنان 1', item: 'Handpiece Low Speed', serial: 'NEW-77', problem: 'خربانة', photo: PNG });
   const t2 = api(n, 'reportAsset', { clinic: 'عيادة الأسنان 1', item: 'Curing Light', problem: 'كفاءتها متدنية', description: 'ضعيف' });
   const assets = rows(gas, 'Assets');
-  assert.deepEqual(assets.map(a => [a.Item, a.Serial, a.Status, a.Notes]), [['Handpiece Low Speed', 'NEW-77', 'مُرسلة للتموين', 'سُجّلت تلقائياً مع بلاغ'], ['Curing Light', '', 'مُرسلة للتموين', 'سُجّلت تلقائياً مع بلاغ']]);
+  assert.deepEqual(assets.map(a => [a.Item, a.Serial, a.Status, a.Notes]), [['Handpiece Low Speed', 'NEW-77', 'مُبلَّغ عنها — في العيادة', 'سُجّلت تلقائياً مع بلاغ'], ['Curing Light', '', 'مُبلَّغ عنها — في العيادة', 'سُجّلت تلقائياً مع بلاغ']]);
   assert.deepEqual(api(p, 'getAssetTickets', {}).map(t => [t.id, t.serial]).sort(), [[t1.id, 'NEW-77'], [t2.id, '']].sort());
   // نفس الرقم وهو عليه بلاغ مفتوح → مرفوض
   throwsCode(() => api(n, 'reportAsset', { clinic: 'عيادة الأسنان 1', item: 'Handpiece Low Speed', serial: 'new-77', problem: 'خربانة', photo: PNG }), 'ERR_SERIAL_EXISTS');

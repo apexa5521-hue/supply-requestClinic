@@ -3994,6 +3994,7 @@ function createRequest_(user, payload) {
     it.name = canon;
   });
   if (items.length > 200) throw new Error('ERR_TOO_MANY_ITEMS');
+  const replaces = forLab || user.hk || str_(payload.backdate) ? [] : checkAssetStandard_(user, clinic, items);
   if (str_(payload.backdate) && !forLab) return createBackdated_(user, payload, { clinic: clinic, branch: branch, doctor: doctor, type: type, dept: dept, items: items });
   // الطبيب المحدد بفروع: لا يُطلب له في فرع لا يعمل به
   if (doctor) { const db = doctorBranches_(doctor); if (db.explicit && db.list.indexOf(branch) === -1) throw new Error('ERR_DOCTOR_BRANCH:' + db.list.join('، ')); }
@@ -4047,6 +4048,11 @@ function createRequest_(user, payload) {
     throw e;
   }
   logAction_(id, 'إنشاء طلب (' + type + ')', user.name);
+  if (replaces.length) {
+    const msg = '🔁 تعويض عهدة: ' + replaces.map(function (r) { return r.item + ' عن البلاغ ' + r.ticket + ' (' + r.status + (r.serial ? ' #' + r.serial : '') + ')'; }).join(' · ');
+    append_('Comments', { Timestamp: new Date(), RequestID: id, Author: user.name, Role: user.role, Message: msg });
+    logAction_(id, msg, user.name);
+  }
 
   const lite = { id: id, clinic: clinic, branch: branch, doctor: doctor, nurse: user.name, type: type, department: dept };
   if (needsReview && branchApproval) {
@@ -9134,7 +9140,7 @@ function getLabStats_(user, opts) {
  *  المعيار لكل عيادة (ClinicStandards) ← الصرف (Assets، سطر لكل رقم تسلسلي) ←
  *  بلاغ الممرضة (AssetTickets) ← التموين: استلام بصورة الحالة ← قابلة للتصليح / تالفة / مفقودة ← بديل يدوي
  * ===================================================================== */
-const AS_ST = { IN: 'في العيادة', SENT: 'مُرسلة للتموين', REPAIR: 'قيد الصيانة', DAMAGED: 'تالفة', LOST: 'مفقودة' };
+const AS_ST = { IN: 'في العيادة', REPORTED: 'مُبلَّغ عنها — في العيادة', SENT: 'مُرسلة للتموين', REPAIR: 'قيد الصيانة', DAMAGED: 'تالفة', LOST: 'مفقودة' };
 const TK_ST = { NEW: 'بلاغ جديد', RECEIVED: 'استلمها التموين', REPAIR: 'قيد الصيانة', RETURNED: 'رجعت للعيادة', DAMAGED: 'تالفة', LOST: 'مفقودة' };
 const TK_OPEN = [TK_ST.NEW, TK_ST.RECEIVED, TK_ST.REPAIR];
 const ASSET_PROBLEMS = ['خربانة', 'كفاءتها متدنية', 'مفقودة', 'أخرى'];
@@ -9182,6 +9188,48 @@ function mapAsset_(r) {
     ticket: str_(r.TicketID), notes: str_(r.Notes), doctor: str_(r.Doctor), request: str_(r.RequestID) };
 }
 
+/**
+ * حوكمة طلب أدوات العهدة (للممرضة المرتبطة بعيادة من «المستخدمين»):
+ * المسموح = المعيار − (الموجود في العيادة + عند التموين/الصيانة) − المطلوب في طلبات مفتوحة لم يُصرف بعد.
+ * التالفة/المفقودة تخرج من الحساب فتفتح مجال التعويض، ويُربط الطلب ببلاغها.
+ * أداة بلا معيار للعيادة: لا تُقيَّد (التموين يحدد المعيار من «العهدة والمعيار»).
+ */
+function checkAssetStandard_(user, clinic, items) {
+  if (user.screen !== 'nurse' || !clinic || !userClinics_(user).length) return [];
+  const cat = assetCatalog_();
+  const want = items.filter(function (it) { return cat[it.name]; });
+  if (!want.length) return [];
+  const std = {};
+  read_('ClinicStandards').rows.forEach(function (r) { if (str_(r.Clinic) === clinic && str_(r.Item)) std[str_(r.Item)] = Math.floor(num_(r.StandardQty)) || 0; });
+  const branch = clinicBranch_(clinic);
+  const assets = read_('Assets').rows.map(mapAsset_).filter(function (a) { return a.id && a.clinic === clinic && (!a.branch || !branch || a.branch === branch); });
+  const open = requestRows_().filter(function (r) { const st = str_(r.Status); return str_(r.Clinic) === clinic && st !== ST.RECEIVED && !isOff_(st); });
+  const out = [];
+  want.forEach(function (it) {
+    const s = std[it.name];
+    if (!(s > 0)) return;
+    const have = assets.filter(function (a) { return a.item === it.name && a.status !== AS_ST.DAMAGED && a.status !== AS_ST.LOST; }).reduce(function (x, a) { return x + a.qty; }, 0);
+    let pending = 0;
+    open.forEach(function (r) {
+      const rid = str_(r.RequestID);
+      const asked = itemsOf_(rid).filter(function (x) { return str_(x.ItemName) === it.name; }).reduce(function (x, l) { return x + (Number(l.RequestedQty) || 0); }, 0);
+      if (!asked) return;
+      const issued = assets.filter(function (a) { return a.item === it.name && a.request.split('#')[0] === rid; }).reduce(function (x, a) { return x + a.qty; }, 0);
+      pending += Math.max(0, asked - issued);
+    });
+    const left = Math.max(0, s - have - pending);
+    if (it.qty > left) throw new Error('ERR_ASSET_OVER_STD:item=' + it.name + ';clinic=' + clinic + ';std=' + s + ';have=' + have + ';pending=' + pending + ';left=' + left);
+  });
+  // ربط التعويض: بلاغات تالفة/مفقودة لنفس الأداة في العيادة ولم يُصرف لها بديل
+  read_('AssetTickets').rows.forEach(function (r) {
+    const st = str_(r.Status), it = want.filter(function (w) { return w.name === str_(r.Item); })[0];
+    if (!it || str_(r.Clinic) !== clinic || str_(r.ReplacementAssetID) || (st !== TK_ST.DAMAGED && st !== TK_ST.LOST)) return;
+    if (out.filter(function (o) { return o.item === it.name; }).length >= it.qty) return;
+    out.push({ item: it.name, ticket: str_(r.TicketID), status: st, serial: str_(r.Serial) });
+  });
+  return out;
+}
+
 /** عهدة العيادات: لكل عيادة ولكل أداة: المعيار، الموجود في العيادة، الغائب (عند التموين/الصيانة)، والنقص */
 function getClinicAssets_(user, opts) {
   opts = opts || {};
@@ -9206,10 +9254,13 @@ function getClinicAssets_(user, opts) {
     const names = Object.keys(s).concat(Object.keys(have).filter(function (k) { return !(k in s); }));
     const items = names.map(function (item) {
       const list = have[item] || [];
-      const inClinic = list.filter(function (a) { return a.status === AS_ST.IN; }).reduce(function (x, a) { return x + a.qty; }, 0);
-      const away = list.filter(function (a) { return a.status !== AS_ST.IN; }).reduce(function (x, a) { return x + a.qty; }, 0);
+      const here = function (a) { return a.status === AS_ST.IN || a.status === AS_ST.REPORTED; };
+      const inClinic = list.filter(here).reduce(function (x, a) { return x + a.qty; }, 0);
+      const reported = list.filter(function (a) { return a.status === AS_ST.REPORTED; }).reduce(function (x, a) { return x + a.qty; }, 0);
+      const away = list.filter(function (a) { return !here(a); }).reduce(function (x, a) { return x + a.qty; }, 0);
       const standard = s[item] || 0;
-      return { item: item, standard: standard, inClinic: inClinic, away: away, shortage: Math.max(0, standard - inClinic), assets: list };
+      // النقص الفعلي = المعيار − (الموجود + ما عند التموين/الصيانة): الأداة تحت التصليح ليست نقصاً يُطلب له بديل
+      return { item: item, standard: standard, inClinic: inClinic, reported: reported, away: away, shortage: Math.max(0, standard - inClinic), canOrder: Math.max(0, standard - inClinic - away), assets: list };
     }).sort(function (a, b) { return b.shortage - a.shortage || a.item.localeCompare(b.item); });
     // أطباء العيادة (من سجل الأطباء + من صُرفت عليه عهدة فيها) وما عليه من عهدة — لضبط الحساب
     const docs = {};
@@ -9291,7 +9342,15 @@ function custodyFromShipment_(req, lines, batch, user, now) {
     }
   });
   if (!recs.length) return;
+  // عهدة العيادة تعوّض أقدم بلاغ تالف/مفقود لنفس الأداة بلا بديل
+  const tt = read_('AssetTickets'), upd = [];
+  recs.forEach(function (rec) {
+    if (rec.Doctor) return;
+    const tk = tt.rows.filter(function (r) { return str_(r.Item) === rec.Item && str_(r.Clinic) === rec.Clinic && !str_(r.ReplacementAssetID) && [TK_ST.DAMAGED, TK_ST.LOST].indexOf(str_(r.Status)) !== -1 && upd.every(function (u) { return u.row !== r; }); })[0];
+    if (tk) { upd.push({ row: tk, obj: { ReplacementAssetID: rec.AssetID, UpdatedBy: user.name } }); rec.Notes += ' — بديل للبلاغ ' + str_(tk.TicketID); }
+  });
   appendMany_('Assets', recs);
+  if (upd.length) setMany_(tt, upd);
   logAction_(req.id, 'صرف أجهزة/أدوات: ' + recs.map(function (r) { return r.Item + (r.Qty > 1 ? ' ×' + r.Qty : '') + (r.Serial ? ' [' + r.Serial + ']' : '') + ' — ' + (r.Doctor ? 'على حساب ' + r.Doctor : 'عهدة العيادة'); }).join('، '), user.name);
 }
 /** إلغاء شحنة: عهدتها التي صُرفت منها تُحذف (إن لم يُفتح عليها بلاغ) */
@@ -9747,10 +9806,10 @@ function reportAsset_(user, payload) {
       // أداة بدون رقم تسلسلي وبكمية: قطعة واحدة تُفصل وتُرسل، والباقي يبقى في العيادة
       setMany_(t, [{ row: row, obj: { Qty: a.qty - 1, UpdatedAt: now, UpdatedBy: user.name } }]);
       target = reserveId_('AST-', function (prefix) { return maxSeq_(freshTable_('Assets').rows, 'AssetID', prefix); }).id;
-      append_('Assets', { AssetID: target, Item: a.item, Serial: '', Clinic: a.clinic, Branch: a.branch, Qty: 1, Status: AS_ST.SENT, IssuedAt: row.IssuedAt,
+      append_('Assets', { AssetID: target, Item: a.item, Serial: '', Clinic: a.clinic, Branch: a.branch, Qty: 1, Status: AS_ST.REPORTED, IssuedAt: row.IssuedAt,
         IssuedBy: str_(row.IssuedBy), Cost: a.cost, TicketID: id, Notes: 'مفصولة من ' + assetId, UpdatedAt: now, UpdatedBy: user.name });
     } else {
-      setMany_(t, [{ row: row, obj: { Status: AS_ST.SENT, TicketID: id, UpdatedAt: now, UpdatedBy: user.name } }]);
+      setMany_(t, [{ row: row, obj: { Status: AS_ST.REPORTED, TicketID: id, UpdatedAt: now, UpdatedBy: user.name } }]);
     }
     append_('AssetTickets', { TicketID: id, Date: now, AssetID: target, Item: a.item, Serial: a.serial, Clinic: a.clinic, Branch: a.branch,
       Nurse: user.name, Problem: problem, Description: desc, Photo: '', Status: TK_ST.NEW, ClientKey: clientKey });
@@ -9826,7 +9885,7 @@ function updateAssetTicket_(user, id, action, data) {
     let assetStatus = null;
     if (photoUrl) o.InspectPhoto = [str_(row.InspectPhoto), photoUrl].filter(String).join(' ');
     if (note) o.InspectNote = [str_(row.InspectNote), note].filter(String).join(' · ');
-    if (action === 'receive') { o.Status = TK_ST.RECEIVED; o.ReceivedAt = now; o.ReceivedBy = user.name; }
+    if (action === 'receive') { o.Status = TK_ST.RECEIVED; o.ReceivedAt = now; o.ReceivedBy = user.name; assetStatus = AS_ST.SENT; } // الآن فقط خرجت من العيادة
     if (action === 'repair') {
       o.Status = TK_ST.REPAIR; o.Decision = 'قابلة للتصليح'; o.DecidedAt = now; o.RepairVendor = clean_(data.vendor, 120);
       if (cost !== null) o.RepairCost = cost;

@@ -7587,7 +7587,7 @@ TK_NEXT[TK.NEW] = ['receive', 'lost']; TK_NEXT[TK.RECEIVED] = ['repair', 'damage
 const TK_IC = { receive: 'inbox', repair: 'tool', 'return': 'checkc', damaged: 'xc', lost: 'alert', note: 'image', replace: 'package', cost: 'tag' };
 const AS = { cfg: null, clinics: [], tickets: [], tab: 'clinics', group: 'new', stats: null, statsRange: null, branch: null };
 function tkBadge(st) { const m = TK_META[st] || TK_META[TK.NEW]; return '<span class="badge" style="--tone:' + m.tone + '"><i class="dot"></i>' + esc(t(m.k)) + '</span>'; }
-const AS_TR = { 'خربانة': 'asv_broken', 'كفاءتها متدنية': 'asv_weak', 'مفقودة': 'asv_lost', 'أخرى': 'asv_other', 'في العيادة': 'asv_in', 'مُرسلة للتموين': 'asv_sent', 'قيد الصيانة': 'asv_repair', 'تالفة': 'asv_damaged' };
+const AS_TR = { 'خربانة': 'asv_broken', 'كفاءتها متدنية': 'asv_weak', 'مفقودة': 'asv_lost', 'أخرى': 'asv_other', 'في العيادة': 'asv_in', 'مُرسلة للتموين': 'asv_sent', 'مُبلَّغ عنها — في العيادة': 'asv_reported', 'قيد الصيانة': 'asv_repair', 'تالفة': 'asv_damaged' };
 const asTr = v => AS_TR[v] ? t(AS_TR[v]) : v;
 function asCfg() { return AS.cfg ? Promise.resolve(AS.cfg) : call('getAssetConfig').then(c => (AS.cfg = c)); }
 const money = v => fmtNum(v || 0, 2) + ' ' + t('currency');
@@ -7619,11 +7619,11 @@ function asClinicCard(c, role) {
     '<div class="card-body as-clinic">' + (c.items.length ? c.items.map(i =>
       '<div class="as-row' + (i.shortage ? ' short' : '') + '"><div><b>' + esc(i.item) + '</b></div>' +
         '<div class="num"><small>' + esc(t('as_standard')) + '</small><b>' + (i.standard || '—') + '</b></div>' +
-        '<div class="num"><small>' + esc(t('as_in_clinic')) + '</small><b>' + i.inClinic + '</b></div>' +
+        '<div class="num"><small>' + esc(t('as_in_clinic')) + '</small><b>' + i.inClinic + '</b>' + (i.reported ? '<small class="as-rep-n">' + esc(t('as_reported_in', { n: i.reported })) + '</small>' : '') + '</div>' +
         '<div class="num"><small>' + esc(t('as_shortage')) + '</small><b' + (i.shortage ? ' style="color:var(--t-red)"' : '') + '>' + (i.shortage || '✓') + '</b></div>' +
         '<div class="num as-away"><small>' + esc(t('as_away')) + '</small><b>' + (i.away || 0) + '</b></div>' +
         '<div class="as-acts">' + (canManage ? '<button class="btn btn-ghost btn-sm" data-act="asStd" data-clinic="' + esc(c.clinic) + '" data-item="' + esc(i.item) + '">' + icon('edit', 'i-sm') + '</button>' : '') + '</div>' +
-        '<div class="as-units">' + i.assets.map(a => (canManage ? '<button type="button" class="as-unit clickable' : '<span class="as-unit') + (a.status !== 'في العيادة' ? ' away' : '') + '"' +
+        '<div class="as-units">' + i.assets.map(a => (canManage ? '<button type="button" class="as-unit clickable' : '<span class="as-unit') + (a.status === 'في العيادة' ? '' : a.status === 'مُبلَّغ عنها — في العيادة' ? ' reported' : ' away') + '"' +
           (canManage ? ' data-act="asEdit" data-id="' + esc(a.id) + '" title="' + esc(t('as_edit_unit')) + '"' : '') + '>' + icon(canManage ? 'edit' : 'tool', 'i-sm') +
           '<span dir="ltr">' + esc(a.serial || (a.qty > 1 ? '× ' + a.qty : a.id)) + '</span>' + (a.doctor ? '<span class="as-doc">' + icon('steth', 'i-sm') + esc(a.doctor) + '</span>' : '') + (a.status !== 'في العيادة' ? '<span class="muted">· ' + esc(asTr(a.status)) + '</span>' : '') +
           (canReport && a.status === 'في العيادة' ? '<button class="btn btn-danger-soft btn-sm" style="min-height:24px;padding:0 8px" data-act="asReport" data-id="' + esc(a.id) + '" data-item="' + esc(a.item) + '" data-serial="' + esc(a.serial) + '">' + icon('alert', 'i-sm') + esc(t('as_report')) + '</button>' : '') +
@@ -11231,6 +11231,10 @@ printReport = function(html) {
     else if (b.dataset.x === 'share') { const f = exReportFile(html); if (exCanShare(f)) exShare(f).catch(er => toast(errMsg(er), 'error')); else window.open(URL.createObjectURL(f), '_blank'); }
   });
 };
+Object.assign(I18N.ar, { asv_reported: 'مُبلَّغ عنها — بانتظار استلام التموين', as_reported_in: 'منها {n} مُبلَّغ عنها',
+  ERR_ASSET_OVER_STD: 'لا يمكن طلب «{item}» فوق معيار العيادة — {clinic}: المعيار {std}، الموجود (مع ما عند التموين/الصيانة) {have}، وفي طلبات مفتوحة {pending}، المتاح الآن {left}. إذا كانت أداة خربانة: سوّي بلاغ، وبعد ما يقرر التموين أنها تالفة يُفتح طلب التعويض.' });
+Object.assign(I18N.en, { asv_reported: 'Reported — awaiting procurement pickup', as_reported_in: '{n} reported',
+  ERR_ASSET_OVER_STD: 'You can’t order “{item}” above the clinic standard — {clinic}: standard {std}, on hand (incl. with procurement/repair) {have}, in open requests {pending}, available now {left}. For a faulty tool: report it; a replacement opens once procurement marks it damaged.' });
 Object.assign(I18N.ar, { usr_spec: 'التخصص', usr_all_specs: 'كل التخصصات', usr_all_roles: 'كل الأدوار ({n})', usr_xlsx: 'تصدير Excel', usr_doctors: 'الأطباء المرتبطون' });
 Object.assign(I18N.en, { usr_spec: 'Specialty', usr_all_specs: 'All specialties', usr_all_roles: 'All roles ({n})', usr_xlsx: 'Export Excel', usr_doctors: 'Linked doctors' });
 Object.assign(I18N.ar, { cmp_dept_dental: 'بلاغات الأسنان', cmp_dept_derma: 'بلاغات الجلدية', cmp_dept_other: 'بلاغات أخرى' });
