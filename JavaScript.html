@@ -8940,7 +8940,7 @@ ACT.usersXlsx = () => {
   const data = list.map(u => [u.name, u.role, userSpec(u) ? userSpec(u).split(' / ').map(d => d === 'أسنان' ? t('dept_dental_staff') : d === 'جلدية' ? t('dept_derma_staff') : d).join(' / ') : '', u.branch || '', u.clinic || '', (u.doctors || u.linked || []).join('، ')]);
   const blob = xlsxBlob(t('nav_users').slice(0, 30), head, data, [26, 16, 14, 14, 30, 36]);
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-  a.download = 'masarx-users' + (S.admin.role ? '-' + S.admin.role : '') + (S.admin.dep ? '-' + (S.admin.dep === 'جلدية' ? 'derma' : 'dental') : '') + '-' + todayStr() + '.xlsx';
+  a.download = 'masarx-users' + (S.admin.role ? '-' + (roleScreenOf(S.admin.role) || 'role') : '') + (S.admin.dep ? '-' + (S.admin.dep === 'جلدية' ? 'derma' : 'dental') : '') + '-' + todayStr() + '.xlsx';
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 };
 function renderUsers() {
