@@ -29,7 +29,7 @@ const SCHEMA = {
   // Department: أسنان / جلدية (فارغ = مشترك يظهر للقسمين) · ItemType: مستهلك أو ماتيريال (Category يبقى لتصنيف الصنف)
   ItemsCatalog: ['ItemName', 'CommercialName', 'Category', 'Price', 'Ownership', 'Serialized', 'Department', 'ItemType',
                  'AliasOf', 'FreeStatus', 'FreeBy', 'FreeAt', 'FreeNote',
-                 'Exempt', 'MonthlyLimit'], // MonthlyLimit: أقصى كمية للصنف في الطلبات الشهرية لكل طبيب في الشهر (0 أو فارغ = مفتوح) · Exempt = نعم: مستهلك مستثنى — يُطلب كطارئ أكثر من مرة دون أن يُحسب من حد الطوارئ · الصنف الحر: مراجعة التموين، والاسم البديل (AliasOf) لصنف موجود
+                 'Exempt', 'MonthlyLimit', 'MinQty'], // MinQty: أقل كمية تُطلب من الصنف في الطلب الواحد (0 أو فارغ = 1) // MonthlyLimit: أقصى كمية للصنف في الطلبات الشهرية لكل طبيب في الشهر (0 أو فارغ = مفتوح) · Exempt = نعم: مستهلك مستثنى — يُطلب كطارئ أكثر من مرة دون أن يُحسب من حد الطوارئ · الصنف الحر: مراجعة التموين، والاسم البديل (AliasOf) لصنف موجود
   Requests:     ['RequestID', 'Date', 'Clinic', 'Doctor', 'Nurse', 'Type', 'Status',
                  'SubmittedAt', 'SentAt', 'ReceivedAt', 'ReceiverName', 'SignatureURL',
                  'PrepAt', 'VendorWaitAt', 'VendorReceivedAt', 'ReviewAt', 'ReviewedAt',
@@ -2453,6 +2453,7 @@ function getCatalog_(withPrice) {
     const dp = normDept_(r.Department); if (dp) o.dept = dp;
     if (isYes_(r.Exempt)) o.exempt = true;
     const ml = monthLimitOf_(r.MonthlyLimit); if (ml) o.monthLimit = ml; // حد الصنف الشهري لكل طبيب
+    const mq = monthLimitOf_(r.MinQty); if (mq > 1) o.minQty = mq; // أقل كمية للطلب
     // withPrice = 'raw': حسبة داخلية (تثبيت سعر الاستلام…) بالسعر الحقيقي مهما كان دور من نفّذ العملية — لا يُرسل للمتصفح
     if (withPrice && withPrice !== 'raw' && !priceVisible_()) o.priceHidden = true;
     else if (withPrice) {
@@ -4023,6 +4024,7 @@ function createRequest_(user, payload) {
     it.name = canon;
   });
   if (items.length > 200) throw new Error('ERR_TOO_MANY_ITEMS');
+  checkItemMinQty_(items);
   const replaces = forLab || user.hk || str_(payload.backdate) ? [] : checkAssetStandard_(user, clinic, items);
   if (str_(payload.backdate) && !forLab) return createBackdated_(user, payload, { clinic: clinic, branch: branch, doctor: doctor, type: type, dept: dept, items: items });
   // الطبيب المحدد بفروع: لا يُطلب له في فرع لا يعمل به
@@ -6060,6 +6062,7 @@ function editRequestItems_(user, requestId, qtys) {
     if (!changes.length) return;
     if (dels.length === own.rows.length) throw new Error('ERR_ALL_ZERO');
     const reqRow = f.row;
+    checkItemMinQty_(own.rows.filter(function (r) { return str_(r.ItemName) in want && want[str_(r.ItemName)] > 0; }).map(function (r) { return { name: str_(r.ItemName), qty: want[str_(r.ItemName)] }; }));
     if (str_(reqRow.Type) === 'شهري' && str_(reqRow.Doctor)) {
       checkItemMonthLimits_(str_(reqRow.Doctor), own.rows.filter(function (r) { return str_(r.ItemName) in want && want[str_(r.ItemName)] > 0; }).map(function (r) { return { name: str_(r.ItemName), qty: want[str_(r.ItemName)] }; }), requestId);
     }
@@ -8127,7 +8130,7 @@ function getCatalogAdmin_(user) {
     const c = str_(r.Category);
     if (c) cats[c] = true;
     return { name: str_(r.ItemName), commercial: str_(r.CommercialName), category: c, price: price_(r.Price), priceIssue: priceProblem_(r.Price),
-      dept: normDept_(r.Department), type: str_(r.ItemType) || ITEM_TYPES_[0], asset: isAssetOwnership_(r.Ownership), serialized: isYes_(r.Serialized), exempt: isYes_(r.Exempt), monthLimit: monthLimitOf_(r.MonthlyLimit),
+      dept: normDept_(r.Department), type: str_(r.ItemType) || ITEM_TYPES_[0], asset: isAssetOwnership_(r.Ownership), serialized: isYes_(r.Serialized), exempt: isYes_(r.Exempt), monthLimit: monthLimitOf_(r.MonthlyLimit), minQty: monthLimitOf_(r.MinQty) > 1 ? monthLimitOf_(r.MinQty) : 0,
       aliases: aliases[str_(r.ItemName).toLowerCase()] || [] };
   }).sort(function (a, b) { return a.name.localeCompare(b.name); });
   return { items: items, categories: Object.keys(cats).sort(), types: ITEM_TYPES_, depts: DEPTS };
@@ -8141,7 +8144,7 @@ function catalogFields_(it) {
   if (it.price === '' || it.price === null || it.price === undefined || isNaN(p) || p < 0 || p > PRICE_MAX) throw new Error('ERR_BAD_PRICE');
   const type = ITEM_TYPES_.indexOf(str_(it.type)) !== -1 ? str_(it.type) : ITEM_TYPES_[0];
   return { name: name, obj: { ItemName: name, CommercialName: clean_(it.commercial, 120), Category: clean_(it.category, 80), Price: round2_(p),
-    Department: normDept_(it.dept), ItemType: type, Ownership: it.asset ? 'عهدة' : '', Serialized: it.asset && it.serialized ? 'نعم' : '', Exempt: it.exempt ? 'نعم' : '', MonthlyLimit: monthLimitOf_(it.monthLimit) || '' } };
+    Department: normDept_(it.dept), ItemType: type, Ownership: it.asset ? 'عهدة' : '', Serialized: it.asset && it.serialized ? 'نعم' : '', Exempt: it.exempt ? 'نعم' : '', MonthlyLimit: monthLimitOf_(it.monthLimit) || '', MinQty: monthLimitOf_(it.minQty) > 1 ? monthLimitOf_(it.minQty) : '' } };
 }
 function monthLimitOf_(v) { const n = Math.floor(num_(v)); return n > 0 && n <= 100000 ? n : 0; }
 /** المطلوب من كل صنف في الطلبات الشهرية لهذا الطبيب في شهر الطلب (المعتمد إن وُجد، وإلا المطلوب) — الملغي والمرفوض لا يُحسب */
@@ -8153,6 +8156,12 @@ function itemMonthUsed_(doctor, month, exceptId) {
   const used = {};
   read_('RequestItems').rows.forEach(function (it) { if (ids[str_(it.RequestID)]) { const n = str_(it.ItemName); used[n] = (used[n] || 0) + targetQty_(it); } });
   return used;
+}
+/** أقل كمية للطلب: صنف مخصص بحد أدنى (MinQty) لا يُطلب بأقل منه */
+function checkItemMinQty_(items) {
+  const mins = {};
+  getCatalog_(false).forEach(function (c) { if (c.minQty) mins[c.name] = c.minQty; });
+  items.forEach(function (it) { if (mins[it.name] && it.qty < mins[it.name]) throw new Error('ERR_ITEM_MIN:item=' + it.name + ';min=' + mins[it.name]); });
 }
 /** حد الصنف الشهري لكل طبيب (الطلب الشهري فقط): items = [{ name, qty }] */
 function checkItemMonthLimits_(doctor, items, exceptId) {

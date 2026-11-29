@@ -1717,6 +1717,23 @@ test('doctor charge: price locked at receipt — a later catalog price change do
   assert.equal(val(), 220, 'new receipt uses the new price (120 + 100)');
 });
 
+test('minimum order quantity per item: set from the catalog, shown to the nurse, enforced on create and edit', () => {
+  const { api, login } = boot(g => {
+    g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price'], [['PROPHY PASTE', '', '', 60], ['DENTAL FLOSS', '', '', 10]]);
+  });
+  const n = login('سارة', '1111'), p = login('علي', '3333');
+  const it = api(p, 'getCatalogAdmin').items.find(x => x.name === 'DENTAL FLOSS');
+  api(p, 'saveCatalogItem', 'DENTAL FLOSS', Object.assign({}, it, { minQty: 4 }));
+  assert.equal(api(p, 'getCatalogAdmin').items.find(x => x.name === 'DENTAL FLOSS').minQty, 4);
+  assert.equal(api(n, 'getConfig').catalog.find(x => x.name === 'DENTAL FLOSS').minQty, 4, 'the nurse sees the minimum');
+  throwsCode(() => api(n, 'createRequest', { doctor: 'د. نورة', type: 'طارئ', items: [{ name: 'DENTAL FLOSS', qty: 2 }] }), 'ERR_ITEM_MIN:item=DENTAL FLOSS;min=4');
+  const r = api(n, 'createRequest', { doctor: 'د. نورة', type: 'شهري', items: [{ name: 'DENTAL FLOSS', qty: 4 }, { name: 'PROPHY PASTE', qty: 1 }] }).id;
+  throwsCode(() => api(n, 'editRequestItems', r, [{ item: 'DENTAL FLOSS', qty: 3 }]), 'ERR_ITEM_MIN');
+  api(n, 'editRequestItems', r, [{ item: 'DENTAL FLOSS', qty: 0 }]); // الحذف مسموح
+  api(p, 'saveCatalogItem', 'DENTAL FLOSS', Object.assign({}, it, { minQty: 0 }));
+  api(n, 'createRequest', { doctor: 'د. نورة', type: 'شهري', items: [{ name: 'DENTAL FLOSS', qty: 1 }] });
+});
+
 test('monthly limit per item per doctor: 0 = open, monthly requests only, emergency not counted, nurse edits checked too', () => {
   const { api, login } = boot(g => {
     g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price'], [['PROPHY PASTE', '', '', 60], ['DENTAL FLOSS', '', '', 10]]);
