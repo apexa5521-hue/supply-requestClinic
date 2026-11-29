@@ -549,7 +549,7 @@ function log(msg) { console.log('  ✔ ' + msg); }
   expect(await page.isVisible('#pageTitle:has-text("البلاغات")'), 'app remembers the last visited screen');
   await openView(page, 'requests');
   // مراحل التموين: كل طلب في مرحلة واحدة فقط — ومجموع المراحل = «الكل»
-  const stageSum = await page.evaluate(() => Array.from(document.querySelectorAll('#procChips .chip:not([data-g="all"]) .count-pill')).reduce((a, x) => a + Number(x.textContent), 0));
+  const stageSum = await page.evaluate(() => Array.from(document.querySelectorAll('#procChips .chip:not([data-g="all"]):not([data-g="extwait"]) .count-pill')).reduce((a, x) => a + Number(x.textContent), 0));
   const stageAll = Number(await page.textContent('#procChips .chip[data-g="all"] .count-pill'));
   expect(stageSum === stageAll, 'stage chips do not overlap: ' + stageSum + ' = ' + stageAll);
   await page.click('.chip[data-g="ready"]');
