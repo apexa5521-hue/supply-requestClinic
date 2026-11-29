@@ -1383,9 +1383,9 @@ ACT.logout = () => {
    Shell & navigation
    ===================================================================== */
 const NAV = {
-  nurse:       [{ id: 'new', icon: 'plus', k: 'nav_new' }, { id: 'mine', icon: 'clipboard', k: 'nav_mine' }, { id: 'labmine', icon: 'flask', k: 'nav_lab' }, { id: 'assets', icon: 'tool', k: 'nav_assets' }, { id: 'nursevoice', icon: 'msg', k: 'nav_nurse_voice' }],
+  nurse:       [{ id: 'new', icon: 'plus', k: 'nav_new' }, { id: 'mine', icon: 'clipboard', k: 'nav_mine' }, { id: 'labmine', icon: 'flask', k: 'nav_lab' }, { id: 'assets', icon: 'tool', k: 'nav_assets' }, { id: 'nursevoice', icon: 'msg', k: 'nav_nurse_voice' }, { id: 'guide', icon: 'info', k: 'nav_guide' }],
   lab:         [{ id: 'labboard', icon: 'flask', k: 'nav_lab_board' }, { id: 'labkpi', icon: 'chart', k: 'nav_lab_kpi' }, { id: 'new', icon: 'plus', k: 'nav_lab_supply' }, { id: 'mine', icon: 'clipboard', k: 'nav_mine' }, { id: 'settings', icon: 'layers', k: 'nav_settings' }],
-  procurement: [{ id: 'requests', icon: 'package', k: 'nav_requests' }, { id: 'issues', icon: 'alert', k: 'nav_issues' }, { id: 'boxes', icon: 'truck', k: 'nav_boxes' }, { id: 'freeitems', icon: 'edit', k: 'nav_free_items' }, { id: 'catalog', icon: 'tag', k: 'nav_catalog' }, { id: 'rules', icon: 'calendar', k: 'nav_rules' }, { id: 'assets', icon: 'tool', k: 'nav_assets' }, { id: 'complaints', icon: 'alert', k: 'nav_complaints' }, { id: 'extorders', icon: 'cart', k: 'nav_ext_orders' }],
+  procurement: [{ id: 'requests', icon: 'package', k: 'nav_requests' }, { id: 'issues', icon: 'alert', k: 'nav_issues' }, { id: 'boxes', icon: 'truck', k: 'nav_boxes' }, { id: 'freeitems', icon: 'edit', k: 'nav_free_items' }, { id: 'catalog', icon: 'tag', k: 'nav_catalog' }, { id: 'rules', icon: 'calendar', k: 'nav_rules' }, { id: 'assets', icon: 'tool', k: 'nav_assets' }, { id: 'complaints', icon: 'alert', k: 'nav_complaints' }, { id: 'extorders', icon: 'cart', k: 'nav_ext_orders' }, { id: 'guide', icon: 'info', k: 'nav_guide' }],
   doctor:      [{ id: 'reviews', icon: 'steth', k: 'nav_reviews' }, { id: 'labdoc', icon: 'flask', k: 'nav_lab' }, { id: 'assets', icon: 'tool', k: 'nav_assets' }],
   maintenance: [{ id: 'maint', icon: 'tool', k: 'nav_maint' }],
   driver:      [{ id: 'drive', icon: 'truck', k: 'nav_drive' }]
@@ -1410,6 +1410,7 @@ const PERM_NAV = [
   { id: 'finance', icon: 'cart', k: 'nav_finance', perm: ['finance', 'prices_edit'] },
   { id: 'labkpi', icon: 'flask', k: 'nav_lab_kpi', perm: ['lab_view'] },
   { id: 'assetsdash', icon: 'tool', k: 'nav_assets_dash', perm: ['assets'] },
+  { id: 'guide', icon: 'info', k: 'nav_guide', perm: [], screens: ['quality', 'branch', 'admin'] },
   { id: 'boxes', icon: 'truck', k: 'nav_boxes', perm: ['boxes'] },
   { id: 'complaints', icon: 'alert', k: 'nav_complaints', perm: ['complaints'] },
   { id: 'notices', icon: 'mega', k: 'nav_notices', perm: ['notices'] },
@@ -8299,6 +8300,51 @@ ACT.spAdd = () => {
   });
 };
 
+/* شرح العهدة: الممرضة ترى قسمها فقط — التموين والجودة وإدارة الفرع (والأدمن) يرون كل الأقسام */
+const GUIDE_INTRO = 'كل عيادة لها <b>معيار ثابت</b> لكل أداة (مثلاً 5 هاندبيس). النظام يتابع 3 أرقام: <b>المعيار</b> · <b>الموجود في العيادة</b> · <b>عند التموين</b>.';
+const GUIDE = [
+  { id: 'nurse', icon: 'user', title: 'لطاقم التمريض', parts: [
+    ['بلاغ أداة خربانة', ['من «العهدة» اضغطي <b>«بلاغ أداة تالفة»</b> ← اختاري الأداة والقطعة (برقمها التسلسلي) ← المشكلة ← صورة (إلزامية للخربانة).',
+      'بعد البلاغ <b>الأداة تبقى محسوبة في عيادتك</b> حتى تسلّميها للتموين — ما تُعتبر نقص، استمري عادي.',
+      'سلّمي الأداة للتموين، ومن هنا تتابعين حالتها في «بلاغاتي».']],
+    ['وش يصير بعدها', ['<b>قابلة للتصليح:</b> ترجع لك بعد التصليح.',
+      '<b>استبدال فوري:</b> التموين يعطيك قطعة ثانية مباشرة — تصير عهدتك، وما تنتظرين.',
+      '<b>تالفة أو مفقودة:</b> يُفتح لك طلب تعويض من طلب عادي، والطلب يرتبط بالبلاغ تلقائياً ويظهر «تعويض».']],
+    ['طلب أدوات', ['ما تقدرين تطلبين فوق معيار عيادتك (المعيار 5 والموجود 5 ← ما في طلب إضافي)، والنظام يوضح لك المعيار والموجود والمتاح.',
+      'الأداة اللي تحت التصليح ما تبرر طلب إضافي — انتظري القرار أو الاستبدال من التموين.']]] },
+  { id: 'proc', icon: 'package', title: 'لطاقم التموين', parts: [
+    ['استلام البلاغ', ['يوصلك البلاغ جديد. لما توصلك الأداة فعلياً اضغط <b>«استلام»</b> مع صورة حالتها — هنا فقط تخرج من عدد العيادة.']],
+    ['القرار (بعد الاستلام)', ['<b>تصليح وإرجاع:</b> لو التصليح سريع، نفس القطعة ترجع لعيادتها.',
+      '<b>استبدال فوري:</b> العيادة تأخذ قطعة الآن (من الاحتياطي الجاهز أو قطعة جديدة برقمها)، والمُبلَّغ عنها تنتقل لـ«الاحتياطي» قيد الصيانة.',
+      '<b>تالفة / مفقودة:</b> سجّل قيمة الخسارة — بعدها العيادة تقدر تطلب التعويض.']],
+    ['تبويب «الاحتياطي»', ['<b>قيد الصيانة:</b> لما ترجع القطعة من الشركة اضغط «تصلّحت» وسجّل التكلفة ← تصير احتياطي جاهز.',
+      '<b>احتياطي جاهز:</b> استخدمه للاستبدال القادم بدل الشراء.']],
+    ['المعيار', ['حدّد معيار كل عيادة من «العهدة والمعيار» — الأداة بلا معيار ما عليها سقف.',
+      'العيادة تحتاج أكثر فعلاً؟ ارفع معيارها، لا تصرف فوقه.']]] },
+  { id: 'branch', icon: 'building', title: 'لإدارة الفرع', parts: [
+    ['', ['تابع عهدة عيادات فرعك: المعيار، الموجود، والنقص.',
+      'النقص الحقيقي يظهر بعد استلام التموين للأداة، مو عند البلاغ.',
+      'من المؤشرات: أكثر العيادات والأدوات تبليغاً لمعرفة السبب (استخدام، تعقيم، جودة الأداة).']]] },
+  { id: 'quality', icon: 'checkc', title: 'للجودة', parts: [
+    ['', ['<b>«الأكثر تبليغاً»:</b> من يبلّغ، كم مرة، وعن أي أداة — مدخل للتدريب أو مراجعة الاستخدام.',
+      '<b>«عيادة × أداة تتكرر»:</b> نفس الأداة في نفس العيادة 3 مرات أو أكثر = مشكلة تحتاج معالجة.',
+      '<b>سجل كل رقم تسلسلي:</b> بلاغاته، تصليحاته، استبداله، وأين انتهى.',
+      '<b>التكلفة:</b> التصليح والخسارة والاستبدال كلها مسجلة على البلاغ وعلى العيادة.']]] }
+];
+const guideSections = () => S.user && S.user.screen === 'nurse' ? GUIDE.filter(g => g.id === 'nurse') : GUIDE;
+VIEWS.guide = {
+  title: 'nav_guide', sub: 'sub_guide',
+  render() {
+    const secs = guideSections();
+    return '<div class="stack guide" style="gap:16px"><section class="card"><div class="card-body guide-intro">' + icon('tool') + '<p>' + GUIDE_INTRO + '</p></div></section>' +
+      (secs.length > 1 ? '<div class="chips guide-jump">' + secs.map(g => '<a class="chip" href="#guide-' + g.id + '">' + icon(g.icon, 'i-sm') + esc(g.title) + '</a>').join('') + '</div>' : '') +
+      secs.map(g => '<section class="card" id="guide-' + g.id + '"><div class="card-head"><h2>' + icon(g.icon) + esc(g.title) + '</h2></div><div class="card-body stack" style="gap:14px">' +
+        g.parts.map((p, i) => '<div class="guide-part">' + (p[0] ? '<h3><span class="guide-n">' + (i + 1) + '</span>' + esc(p[0]) + '</h3>' : '') + '<ul>' + p[1].map(x => '<li>' + x + '</li>').join('') + '</ul></div>').join('') +
+        '</div></section>').join('') + '</div>';
+  },
+  mount() {}
+};
+
 /* الإدارة / الجودة / المالية: مؤشرات العهدة */
 VIEWS.assetsdash = {
   title: 'nav_assets_dash', get sub() { return noPrices() ? 'sub_assets_dash_np' : 'sub_assets_dash'; },
@@ -11331,6 +11377,8 @@ Object.assign(I18N.en, { ta_swap: 'Swap now', tk_swapped: 'Swapped', asv_spare: 
   as_by_nurse: 'Most reports by', as_by_nurse_h: 'Who reports, how often and which tool — to fix the cause (usage, sterilization, training)', as_top_item: 'Top tool', as_by_combo: 'Clinic × tool repeats', as_by_combo_h: 'Same tool, same clinic — a problem to address' });
 Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارجي', ext_wait_tag: 'بانتظار المورد: {n} صنف', ext_wait_exp: 'الوصول المتوقع {d}' });
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
+Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
+Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
 Object.assign(I18N.ar, { usr_spec: 'التخصص', usr_all_specs: 'كل التخصصات', usr_all_roles: 'كل الأدوار ({n})', usr_xlsx: 'تصدير Excel', usr_doctors: 'الأطباء المرتبطون' });
 Object.assign(I18N.en, { usr_spec: 'Specialty', usr_all_specs: 'All specialties', usr_all_roles: 'All roles ({n})', usr_xlsx: 'Export Excel', usr_doctors: 'Linked doctors' });
 Object.assign(I18N.ar, { cmp_dept_dental: 'بلاغات الأسنان', cmp_dept_derma: 'بلاغات الجلدية', cmp_dept_other: 'بلاغات أخرى' });

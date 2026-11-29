@@ -1061,6 +1061,8 @@ function log(msg) { console.log('  ✔ ' + msg); }
   // ---------- عُهدة العيادة: المعيار ← الصرف بالأرقام التسلسلية ← بلاغ الممرضة ← استلام بصورة ← تالفة ← بديل ----------
   const PNG2 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
   await login(page, 'علي', '3333');
+  await openView(page, 'guide');
+  expect(await page.locator('section[id^="guide-"]').count() === 4, 'procurement sees the whole custody guide (all 4 sections)');
   await openView(page, 'assets');
   await page.waitForSelector('#asClinics');
   expect(!(await page.$('#asTickets')), 'custody opens on clinics, not tickets');
@@ -1136,6 +1138,9 @@ function log(msg) { console.log('  ✔ ' + msg); }
   await shot(page, 'assets-procurement-clinics', true);
   await logout(page);
   await login(page, 'سارة', '1111');
+  await openView(page, 'guide');
+  expect(await page.locator('section[id^="guide-"]').count() === 1 && await page.isVisible('#guide-nurse'), 'nurse sees only her section of the custody guide');
+  await shot(page, 'guide-nurse');
   await openView(page, 'assets');
   expect(await page.isVisible('#asReportBtn') && (await page.textContent('#pageSub')).trim() === '', 'nurse custody page: «report a faulty tool» button on top, no subtitle');
   await page.waitForSelector('#asClinics section');
