@@ -3855,6 +3855,12 @@ test('external orders: pick items from a request, group by supplier, RFQ snapsho
   assert.equal(extOf(login('فيصل', '6666')), undefined, 'executive does not get supplier names');
   assert.ok(!JSON.stringify(api(n, 'getRequestDetail', id)).includes('مؤسسة النهدي'), 'the nurse never sees the supplier');
   throwsCode(() => api(p, 'deleteExtOrder', oid), 'ERR_BAD_TRANSITION');
+  // تصنيف «بانتظار المورد الخارجي»: الطلب كله يُعلَّم ولو صنف واحد منه في طلبية لم تصل
+  const ew = tok => (api(tok, 'getRequests', {}).find(x => x.id === id) || {}).extWait;
+  assert.deepEqual([ew(p).items, ew(p).suppliers, ew(p).expected], [['PROPHY PASTE'], ['مؤسسة النهدي'], today], 'request flagged as awaiting the external supplier');
+  assert.deepEqual([ew(login('فيصل', '6666')).items, ew(login('فيصل', '6666')).suppliers], [['PROPHY PASTE'], []], 'management sees the flag without supplier names');
+  const other = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'طارئ', items: [{ name: 'DENTAL FLOSS', qty: 1 }] }).id;
+  assert.equal(ew.call(null, p) && (api(p, 'getRequests', {}).find(x => x.id === other) || {}).extWait, undefined, 'a request with nothing at the supplier is not flagged');
   // reminder on the expected day — once a day
   gas.mails.length = 0;
   assert.equal(ctx.extOrderReminders_(Date.now()), 1);
@@ -3868,6 +3874,7 @@ test('external orders: pick items from a request, group by supplier, RFQ snapsho
   assert.equal(st.orders[0].rfq.items[0].qty, 6);
   assert.equal(st.canEdit, false);
   api(p, 'extOrderStatus', oid, 'arrived');
+  assert.equal((api(p, 'getRequests', {}).find(x => x.id === id) || {}).extWait, undefined, 'flag clears once the order arrives');
   assert.equal(extOf(p).arrived, true, 'item shows «received from supplier» once the order arrives');
   st = api(a, 'getExtOrders');
   assert.deepEqual([st.stats[0].arrived, st.stats[0].onTimeRate, st.orders[0].status], [1, 100, 'وصل']);

@@ -3290,7 +3290,8 @@ function procStage(r) {
   if (!r.doctorApproved) return !r.doctor && r.clinic !== LAB_SUPPLY ? 'clinic' : 'review';
   return 'ready';
 }
-const PROC_GROUPS = [{ id: 'all', k: 'grp_all' }, { id: 'nurseissues', k: 'stg_nurseissues', tone: 'var(--t-orange)', test: r => procStage(r) === 'nurseissues' }].concat([
+const PROC_GROUPS = [{ id: 'all', k: 'grp_all' }, { id: 'nurseissues', k: 'stg_nurseissues', tone: 'var(--t-orange)', test: r => procStage(r) === 'nurseissues' },
+  { id: 'extwait', k: 'stg_extwait', tone: 'var(--t-orange)', test: r => !!r.extWait }].concat([
   ['review', 'var(--t-violet)'], ['ready', 'var(--t-teal)'], ['clinic', 'var(--t-blue)'], ['prep', 'var(--t-amber)'], ['partial', 'var(--t-orange)'],
   ['shipping', 'var(--t-indigo)'], ['arrived', ARRIVED_TONE], ['received', 'var(--t-green)'], ['rejected', 'var(--t-red)'], ['cancelled', 'var(--t-gray)']
 ].map(x => ({ id: x[0], k: 'stg_' + x[0], tone: x[1], test: r => procStage(r) === x[0] })));
@@ -3486,6 +3487,11 @@ function renderProcList(animate) {
   S.proc.expanded.forEach(id => { const e = document.getElementById('exp-' + id); if (e) syncDispatchBtn(e); });
   renderBulkbar();
 }
+function extWaitTag(r) {
+  const w = r.extWait; if (!w) return '';
+  return '<span class="tag" style="--tone:var(--t-orange);color:var(--t-orange)" title="' + esc(w.items.concat(w.suppliers).join(' · ')) + '">' + icon('clock', 'i-sm') + esc(t('ext_wait_tag', { n: w.items.length || '—' })) +
+    (w.suppliers.length ? ' · ' + esc(w.suppliers.join('، ')) : '') + (w.expected ? ' · ' + esc(t('ext_wait_exp', { d: fmtDate(w.expected) })) : '') + '</span>';
+}
 function procCard(r) {
   const sel = S.proc.selected.has(r.id);
   const open = S.proc.expanded.has(r.id);
@@ -3494,7 +3500,7 @@ function procCard(r) {
       '<input type="checkbox" class="check" data-change="procSel" data-id="' + esc(r.id) + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(r.id) + '">' +
       '<div class="grow clickable" data-act="procToggle" data-id="' + esc(r.id) + '" style="cursor:pointer"><div class="row-wrap"><span class="req-id">' + esc(r.id) + '</span>' + typeTag(r.type, r.exempt) + bdTag(r) + branchTag(r.branch) + deptTag(r.department, true) + arrivedTag(r) + noteTags(r) +
         '</div>' + whoLine(r) +
-        '<div class="req-sub">' + stageStamp(r) + '<span>' + icon('package') + esc(t('items_count', { n: r.itemCount || 0 })) + '</span></div>' + journeyHtml(r) + slaBar(r) + nowBox(r) + itemsPreview(r) + shipTrack(r) + cancelBox(r) + '</div>' +
+        '<div class="req-sub">' + stageStamp(r) + '<span>' + icon('package') + esc(t('items_count', { n: r.itemCount || 0 })) + '</span>' + extWaitTag(r) + '</div>' + journeyHtml(r) + slaBar(r) + nowBox(r) + itemsPreview(r) + shipTrack(r) + cancelBox(r) + '</div>' +
       '<div class="req-side">' + badge(r.status, r) + '</div>' +
     '</div>' +
     '<div class="req-actions">' +
@@ -11320,6 +11326,8 @@ Object.assign(I18N.en, { ta_swap: 'Swap now', tk_swapped: 'Swapped', asv_spare: 
   sp_hint: 'Units swapped out of clinics are repaired here, then become ready spares for the next instant swap instead of buying new.', sp_repair: 'Under repair', sp_ready: 'Ready spares', sp_ready_btn: 'Repaired — ready spare', sp_add: 'Add a spare unit',
   sp_none_repair: 'No units under repair', sp_none_ready: 'No ready spares', sp_from: 'from {c}', ERR_SPARE_NOT_READY: 'That unit is not a ready spare of the same tool',
   as_by_nurse: 'Most reports by', as_by_nurse_h: 'Who reports, how often and which tool — to fix the cause (usage, sterilization, training)', as_top_item: 'Top tool', as_by_combo: 'Clinic × tool repeats', as_by_combo_h: 'Same tool, same clinic — a problem to address' });
+Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارجي', ext_wait_tag: 'بانتظار المورد: {n} صنف', ext_wait_exp: 'الوصول المتوقع {d}' });
+Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { usr_spec: 'التخصص', usr_all_specs: 'كل التخصصات', usr_all_roles: 'كل الأدوار ({n})', usr_xlsx: 'تصدير Excel', usr_doctors: 'الأطباء المرتبطون' });
 Object.assign(I18N.en, { usr_spec: 'Specialty', usr_all_specs: 'All specialties', usr_all_roles: 'All roles ({n})', usr_xlsx: 'Export Excel', usr_doctors: 'Linked doctors' });
 Object.assign(I18N.ar, { cmp_dept_dental: 'بلاغات الأسنان', cmp_dept_derma: 'بلاغات الجلدية', cmp_dept_other: 'بلاغات أخرى' });

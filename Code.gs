@@ -3883,7 +3883,34 @@ function getRequestsApi_(user, filters) {
   const list = queryRequests_(withArchive_({ status: filters.status, clinic: filters.clinic, branch: filters.branch, nurse: filters.nurse, month: filters.month }, filters));
   // تموين الأسنان يرى طلبات الأسنان، وتموين الجلدية طلبات الجلدية (والمشتركة للجميع)
   const dept = user.screen === 'procurement' ? userDept_(user) : '';
-  return dept ? list.filter(function (r) { return deptMatch_(dept, r.department); }) : list;
+  const out = dept ? list.filter(function (r) { return deptMatch_(dept, r.department); }) : list;
+  markExtWait_(out, user.screen === 'procurement' || user.screen === 'admin'); // أسماء الموردين للتموين والأدمن فقط
+  return out;
+}
+/**
+ * «بانتظار المورد الخارجي»: الطلب فيه ولو صنف واحد ينتظر المورد —
+ * في طلبية خارجية لم تصل (مسودة أو أُرسلت للمندوب)، أو حالة الصنف «بانتظار المندوب»، أو الطلب كله «بانتظار المندوب».
+ */
+function markExtWait_(list, showSupplier) {
+  const live = {};
+  list.forEach(function (r) { if (r.status !== ST.RECEIVED && !isOff_(r.status)) live[r.id] = r; });
+  if (!Object.keys(live).length) return;
+  const open = {};
+  read_('ExtOrders').rows.forEach(function (o) { const st = str_(o.Status) || EO_ST.DRAFT; if (str_(o.OrderID) && (st === EO_ST.DRAFT || st === EO_ST.SENT)) open[str_(o.OrderID)] = { id: str_(o.OrderID), supplier: str_(o.Supplier), sent: st === EO_ST.SENT, expected: str_(o.ExpectedAt) ? ymdStr_(o.ExpectedAt) : '' }; });
+  const w = {};
+  const hit = function (id) { return (w[id] = w[id] || { items: {}, orders: {} }); };
+  read_('ExtOrderItems').rows.forEach(function (x) {
+    const o = open[str_(x.OrderID)], id = str_(x.RequestID);
+    if (o && live[id]) { const h = hit(id); h.items[str_(x.ItemName)] = 1; h.orders[o.id] = o; }
+  });
+  read_('RequestItems').rows.forEach(function (x) { const id = str_(x.RequestID); if (live[id] && str_(x.ItemStatus) === ST.VENDOR_WAIT) hit(id).items[str_(x.ItemName)] = 1; });
+  Object.keys(live).forEach(function (id) {
+    if (live[id].status === ST.VENDOR_WAIT) hit(id);
+    if (!w[id]) return;
+    const os = Object.keys(w[id].orders).map(function (k) { return w[id].orders[k]; });
+    live[id].extWait = { items: Object.keys(w[id].items), orders: showSupplier ? os.map(function (o) { return o.id; }) : [], suppliers: showSupplier ? os.map(function (o) { return o.supplier; }).filter(String) : [],
+      expected: os.map(function (o) { return o.expected; }).filter(String).sort()[0] || '' };
+  });
 }
 function getMyRequests_(user, opts) { return queryRequests_(withArchive_({ nurse: user.name }, opts)); }
 function getDoctorRequests_(user, opts) {
