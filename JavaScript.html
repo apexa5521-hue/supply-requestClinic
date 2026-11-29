@@ -4895,8 +4895,7 @@ ACT.caEdit = el => {
       '<label class="row-wrap" style="gap:6px"><input type="checkbox" id="caA"' + (v.asset ? ' checked' : '') + '> ' + esc(t('ca_asset_q')) + '</label>' +
       '<label class="row-wrap" style="gap:6px;margin-top:6px"><input type="checkbox" id="caS"' + (v.serialized ? ' checked' : '') + (v.asset ? '' : ' disabled') + '> ' + esc(t('ca_serial_q')) + '</label>' +
       '<label class="row-wrap" style="gap:6px;margin-top:6px"><input type="checkbox" id="caE"' + (v.exempt ? ' checked' : '') + '> ' + icon('zap', 'i-sm') + esc(t('ca_exempt_q')) + '</label><div class="hint">' + esc(t('exempt_hint')) + '</div>' +
-      '<div class="form-grid" style="margin-top:10px"><div class="field"><label for="caML">' + esc(t('ca_month_limit')) + '</label><input class="input" id="caML" type="number" min="0" max="100000" step="1" inputmode="numeric" value="' + esc(v.monthLimit || 0) + '"><div class="hint">' + esc(t('ca_month_limit_h')) + '</div></div>' +
-      '<div class="field"><label for="caMin">' + esc(t('ca_min_qty')) + '</label><input class="input" id="caMin" type="number" min="0" max="100000" step="1" inputmode="numeric" value="' + esc(v.minQty || 0) + '"><div class="hint">' + esc(t('ca_min_qty_h')) + '</div></div></div>' +
+      '<div class="field" style="margin-top:10px;max-width:16rem"><label for="caMin">' + esc(t('ca_min_qty')) + '</label><input class="input" id="caMin" type="number" min="0" max="100000" step="1" inputmode="numeric" value="' + esc(v.minQty || 0) + '"><div class="hint">' + esc(t('ca_min_qty_h')) + '</div></div>' +
       '<div class="field" style="margin-top:10px"><label for="caAl">' + esc(t('ca_aliases')) + '</label><div class="hint">' + esc(t('ca_aliases_hint')) + '</div>' +
         '<div class="row-wrap ca-al-list" id="caAlList" style="gap:6px;margin:6px 0"></div>' +
         '<div class="row-wrap" style="gap:6px"><input class="input grow" id="caAl" maxlength="120" placeholder="' + esc(t('ca_alias_ph')) + '"><button type="button" class="btn btn-soft btn-sm" id="caAlAdd">' + icon('plus', 'i-sm') + esc(t('ca_alias_add')) + '</button></div></div>' +
@@ -4921,7 +4920,7 @@ ACT.caEdit = el => {
   $('#caOk', m.el).addEventListener('click', e => {
     const b = e.currentTarget, err = $('#caErr', m.el); err.classList.add('hidden');
     const item = { name: $('#caN', m.el).value.trim(), commercial: $('#caCm', m.el).value.trim(), category: $('#caC', m.el).value.trim(), price: $('#caP', m.el).value.trim(),
-      dept: $('#caD', m.el).value, type: $('#caT', m.el).value, asset: $('#caA', m.el).checked, serialized: $('#caS', m.el).checked, exempt: $('#caE', m.el).checked, monthLimit: Math.max(0, Math.floor(Number($('#caML', m.el).value) || 0)), minQty: Math.max(0, Math.floor(Number($('#caMin', m.el).value) || 0)) };
+      dept: $('#caD', m.el).value, type: $('#caT', m.el).value, asset: $('#caA', m.el).checked, serialized: $('#caS', m.el).checked, exempt: $('#caE', m.el).checked, monthLimit: v.monthLimit || 0, minQty: Math.max(0, Math.floor(Number($('#caMin', m.el).value) || 0)) };
     // اسم مكتوب ولم يُضغط «إضافة» يُحفظ أيضاً
     const pend = $('#caAl', m.el).value.trim();
     if (pend && !aliases.some(a => a.toLowerCase() === pend.toLowerCase())) aliases.push(pend);
@@ -11015,10 +11014,10 @@ const OPS_ROLE = 'مدير التشغيل';
 Object.assign(I18N.ar, { u_branch_unknown: 'غير موجود في قائمة الفروع' });
 Object.assign(I18N.en, { u_branch_unknown: 'not in the branch list' });
 Object.assign(I18N.ar, { ca_month_limit: 'حد الطلب الشهري لكل طبيب', ca_month_limit_h: '0 = مفتوح. أكثر من صفر = أقصى كمية من هذا الصنف للطبيب في طلباته الشهرية خلال الشهر (الطارئ لا يُحسب).',
-  min_qty_tag: 'أقل كمية {n}', ca_min_qty: 'أقل كمية للطلب', ca_min_qty_h: '0 = عادي. أكثر من 1 = لا يُطلب الصنف بأقل من هذه الكمية في الطلب الواحد (مثلاً كرتون كامل).', ERR_ITEM_MIN: 'الصنف «{item}» مخصص بحد أدنى للطلب: {min} على الأقل',
+  min_qty_tag: 'أقل كمية {n}', ca_min_qty: 'أقل كمية للطلب', ca_min_qty_h: 'افتراضياً 0 = لا يُطبَّق. اكتب رقماً للأصناف اللي تحتاجها فقط: الممرضة ما تقدر تطلب أقل منه في الطلب الواحد (مثلاً كرتون كامل).', ERR_ITEM_MIN: 'الصنف «{item}» مخصص بحد أدنى للطلب: {min} على الأقل',
   month_limit_tag: 'حد شهري {n}', ERR_ITEM_MONTH_LIMIT: 'تجاوز الحد الشهري لصنف «{item}» لهذا الطبيب: الحد {limit} والمتبقي هذا الشهر {left}' });
 Object.assign(I18N.en, { ca_month_limit: 'Monthly limit per doctor', ca_month_limit_h: '0 = open. Above zero = the most of this item a doctor can get in his monthly requests in a month (emergency not counted).',
-  min_qty_tag: 'min {n}', ca_min_qty: 'Minimum order qty', ca_min_qty_h: '0 = normal. Above 1 = the item can’t be ordered below this quantity in one request (e.g. a full carton).', ERR_ITEM_MIN: '«{item}» has a minimum order of {min}',
+  min_qty_tag: 'min {n}', ca_min_qty: 'Minimum order qty', ca_min_qty_h: 'Default 0 = not applied. Set a number only for items that need it: nurses can’t order less in one request (e.g. a full carton).', ERR_ITEM_MIN: '«{item}» has a minimum order of {min}',
   month_limit_tag: 'monthly limit {n}', ERR_ITEM_MONTH_LIMIT: 'Monthly limit for «{item}» reached for this doctor: limit {limit}, left this month {left}' });
 Object.assign(I18N.ar, { pick_print: 'طباعة قائمة التجهيز', pick_print_h: 'ورقة لمن يجهّز الطلب: الأصناف المحددة، أو كل المتبقي إن لم تحدد شيئاً', pick_title: 'قائمة تجهيز — الشحنة #{n}', pick_all_left: 'كل الأصناف المتبقية', pick_selected: 'الأصناف المحددة فقط',
   pick_qty: 'المطلوب تجهيزه', pick_before: 'المرسل سابقاً', pick_by: 'جهّزه', pick_checked_by: 'راجعه', ship_print_this: 'اطبع الشحنة #{n}' });
