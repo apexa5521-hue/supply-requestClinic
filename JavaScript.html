@@ -3290,7 +3290,8 @@ function procStage(r) {
   if (!r.doctorApproved) return !r.doctor && r.clinic !== LAB_SUPPLY ? 'clinic' : 'review';
   return 'ready';
 }
-const PROC_GROUPS = [{ id: 'all', k: 'grp_all' }, { id: 'nurseissues', k: 'stg_nurseissues', tone: 'var(--t-orange)', test: r => procStage(r) === 'nurseissues' }].concat([
+const PROC_GROUPS = [{ id: 'all', k: 'grp_all' }, { id: 'nurseissues', k: 'stg_nurseissues', tone: 'var(--t-orange)', test: r => procStage(r) === 'nurseissues' },
+  { id: 'extwait', k: 'stg_extwait', tone: 'var(--t-orange)', test: r => !!r.extWait }].concat([
   ['review', 'var(--t-violet)'], ['ready', 'var(--t-teal)'], ['clinic', 'var(--t-blue)'], ['prep', 'var(--t-amber)'], ['partial', 'var(--t-orange)'],
   ['shipping', 'var(--t-indigo)'], ['arrived', ARRIVED_TONE], ['received', 'var(--t-green)'], ['rejected', 'var(--t-red)'], ['cancelled', 'var(--t-gray)']
 ].map(x => ({ id: x[0], k: 'stg_' + x[0], tone: x[1], test: r => procStage(r) === x[0] })));
@@ -3486,6 +3487,11 @@ function renderProcList(animate) {
   S.proc.expanded.forEach(id => { const e = document.getElementById('exp-' + id); if (e) syncDispatchBtn(e); });
   renderBulkbar();
 }
+function extWaitTag(r) {
+  const w = r.extWait; if (!w) return '';
+  return '<span class="tag" style="--tone:var(--t-orange);color:var(--t-orange)" title="' + esc(w.items.concat(w.suppliers).join(' · ')) + '">' + icon('clock', 'i-sm') + esc(t('ext_wait_tag', { n: w.items.length || '—' })) +
+    (w.suppliers.length ? ' · ' + esc(w.suppliers.join('، ')) : '') + (w.expected ? ' · ' + esc(t('ext_wait_exp', { d: fmtDate(w.expected) })) : '') + '</span>';
+}
 function procCard(r) {
   const sel = S.proc.selected.has(r.id);
   const open = S.proc.expanded.has(r.id);
@@ -3494,7 +3500,7 @@ function procCard(r) {
       '<input type="checkbox" class="check" data-change="procSel" data-id="' + esc(r.id) + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(r.id) + '">' +
       '<div class="grow clickable" data-act="procToggle" data-id="' + esc(r.id) + '" style="cursor:pointer"><div class="row-wrap"><span class="req-id">' + esc(r.id) + '</span>' + typeTag(r.type, r.exempt) + bdTag(r) + branchTag(r.branch) + deptTag(r.department, true) + arrivedTag(r) + noteTags(r) +
         '</div>' + whoLine(r) +
-        '<div class="req-sub">' + stageStamp(r) + '<span>' + icon('package') + esc(t('items_count', { n: r.itemCount || 0 })) + '</span></div>' + journeyHtml(r) + slaBar(r) + nowBox(r) + itemsPreview(r) + shipTrack(r) + cancelBox(r) + '</div>' +
+        '<div class="req-sub">' + stageStamp(r) + '<span>' + icon('package') + esc(t('items_count', { n: r.itemCount || 0 })) + '</span>' + extWaitTag(r) + '</div>' + journeyHtml(r) + slaBar(r) + nowBox(r) + itemsPreview(r) + shipTrack(r) + cancelBox(r) + '</div>' +
       '<div class="req-side">' + badge(r.status, r) + '</div>' +
     '</div>' +
     '<div class="req-actions">' +
@@ -7577,17 +7583,17 @@ function labStatsHtml(st) {
    الممرضة: العهدة والمعيار + بلاغ · الطبيب: اطلاع · التموين: البلاغات، الصرف والمعيار، البحث بالرقم التسلسلي
    الإدارة/الجودة/المالية: مؤشرات وتكلفة
    ===================================================================== */
-const TK = { NEW: 'بلاغ جديد', RECEIVED: 'استلمها التموين', REPAIR: 'قيد الصيانة', RETURNED: 'رجعت للعيادة', DAMAGED: 'تالفة', LOST: 'مفقودة' };
+const TK = { NEW: 'بلاغ جديد', RECEIVED: 'استلمها التموين', REPAIR: 'قيد الصيانة', RETURNED: 'رجعت للعيادة', SWAPPED: 'استُبدلت فوراً', DAMAGED: 'تالفة', LOST: 'مفقودة' };
 const TK_META = {};
 TK_META[TK.NEW] = { k: 'tk_new', tone: 'var(--t-blue)' }; TK_META[TK.RECEIVED] = { k: 'tk_received', tone: 'var(--t-amber)' };
 TK_META[TK.REPAIR] = { k: 'tk_repair', tone: 'var(--t-violet)' }; TK_META[TK.RETURNED] = { k: 'tk_returned', tone: 'var(--t-green)' };
-TK_META[TK.DAMAGED] = { k: 'tk_damaged', tone: 'var(--t-red)' }; TK_META[TK.LOST] = { k: 'tk_lost', tone: 'var(--t-gray)' };
+TK_META[TK.SWAPPED] = { k: 'tk_swapped', tone: 'var(--t-teal)' }; TK_META[TK.DAMAGED] = { k: 'tk_damaged', tone: 'var(--t-red)' }; TK_META[TK.LOST] = { k: 'tk_lost', tone: 'var(--t-gray)' };
 const TK_NEXT = {};
-TK_NEXT[TK.NEW] = ['receive', 'lost']; TK_NEXT[TK.RECEIVED] = ['repair', 'damaged', 'lost', 'note']; TK_NEXT[TK.REPAIR] = ['return', 'damaged', 'note'];
-const TK_IC = { receive: 'inbox', repair: 'tool', 'return': 'checkc', damaged: 'xc', lost: 'alert', note: 'image', replace: 'package', cost: 'tag' };
+TK_NEXT[TK.NEW] = ['receive', 'lost']; TK_NEXT[TK.RECEIVED] = ['swap', 'repair', 'damaged', 'lost', 'note']; TK_NEXT[TK.REPAIR] = ['return', 'swap', 'damaged', 'note'];
+const TK_IC = { receive: 'inbox', repair: 'tool', 'return': 'checkc', damaged: 'xc', lost: 'alert', note: 'image', replace: 'package', cost: 'tag', swap: 'refresh' };
 const AS = { cfg: null, clinics: [], tickets: [], tab: 'clinics', group: 'new', stats: null, statsRange: null, branch: null };
 function tkBadge(st) { const m = TK_META[st] || TK_META[TK.NEW]; return '<span class="badge" style="--tone:' + m.tone + '"><i class="dot"></i>' + esc(t(m.k)) + '</span>'; }
-const AS_TR = { 'خربانة': 'asv_broken', 'كفاءتها متدنية': 'asv_weak', 'مفقودة': 'asv_lost', 'أخرى': 'asv_other', 'في العيادة': 'asv_in', 'مُرسلة للتموين': 'asv_sent', 'قيد الصيانة': 'asv_repair', 'تالفة': 'asv_damaged' };
+const AS_TR = { 'خربانة': 'asv_broken', 'كفاءتها متدنية': 'asv_weak', 'مفقودة': 'asv_lost', 'أخرى': 'asv_other', 'في العيادة': 'asv_in', 'مُرسلة للتموين': 'asv_sent', 'مُبلَّغ عنها — في العيادة': 'asv_reported', 'احتياطي جاهز': 'asv_spare', 'قيد الصيانة': 'asv_repair', 'تالفة': 'asv_damaged' };
 const asTr = v => AS_TR[v] ? t(AS_TR[v]) : v;
 function asCfg() { return AS.cfg ? Promise.resolve(AS.cfg) : call('getAssetConfig').then(c => (AS.cfg = c)); }
 const money = v => fmtNum(v || 0, 2) + ' ' + t('currency');
@@ -7619,11 +7625,11 @@ function asClinicCard(c, role) {
     '<div class="card-body as-clinic">' + (c.items.length ? c.items.map(i =>
       '<div class="as-row' + (i.shortage ? ' short' : '') + '"><div><b>' + esc(i.item) + '</b></div>' +
         '<div class="num"><small>' + esc(t('as_standard')) + '</small><b>' + (i.standard || '—') + '</b></div>' +
-        '<div class="num"><small>' + esc(t('as_in_clinic')) + '</small><b>' + i.inClinic + '</b></div>' +
+        '<div class="num"><small>' + esc(t('as_in_clinic')) + '</small><b>' + i.inClinic + '</b>' + (i.reported ? '<small class="as-rep-n">' + esc(t('as_reported_in', { n: i.reported })) + '</small>' : '') + '</div>' +
         '<div class="num"><small>' + esc(t('as_shortage')) + '</small><b' + (i.shortage ? ' style="color:var(--t-red)"' : '') + '>' + (i.shortage || '✓') + '</b></div>' +
         '<div class="num as-away"><small>' + esc(t('as_away')) + '</small><b>' + (i.away || 0) + '</b></div>' +
         '<div class="as-acts">' + (canManage ? '<button class="btn btn-ghost btn-sm" data-act="asStd" data-clinic="' + esc(c.clinic) + '" data-item="' + esc(i.item) + '">' + icon('edit', 'i-sm') + '</button>' : '') + '</div>' +
-        '<div class="as-units">' + i.assets.map(a => (canManage ? '<button type="button" class="as-unit clickable' : '<span class="as-unit') + (a.status !== 'في العيادة' ? ' away' : '') + '"' +
+        '<div class="as-units">' + i.assets.map(a => (canManage ? '<button type="button" class="as-unit clickable' : '<span class="as-unit') + (a.status === 'في العيادة' ? '' : a.status === 'مُبلَّغ عنها — في العيادة' ? ' reported' : ' away') + '"' +
           (canManage ? ' data-act="asEdit" data-id="' + esc(a.id) + '" title="' + esc(t('as_edit_unit')) + '"' : '') + '>' + icon(canManage ? 'edit' : 'tool', 'i-sm') +
           '<span dir="ltr">' + esc(a.serial || (a.qty > 1 ? '× ' + a.qty : a.id)) + '</span>' + (a.doctor ? '<span class="as-doc">' + icon('steth', 'i-sm') + esc(a.doctor) + '</span>' : '') + (a.status !== 'في العيادة' ? '<span class="muted">· ' + esc(asTr(a.status)) + '</span>' : '') +
           (canReport && a.status === 'في العيادة' ? '<button class="btn btn-danger-soft btn-sm" style="min-height:24px;padding:0 8px" data-act="asReport" data-id="' + esc(a.id) + '" data-item="' + esc(a.item) + '" data-serial="' + esc(a.serial) + '">' + icon('alert', 'i-sm') + esc(t('as_report')) + '</button>' : '') +
@@ -7741,9 +7747,10 @@ VIEWS.assets = {
     const noCat = '<div class="alert warning hidden" id="asNoCat"><span class="alert-ic">' + icon('info') + '</span><span>' + esc(t('as_no_catalog')) + '</span></div>';
     if (role === 'procurement') {
       return noCat + segmented('asTab', [{ v: 'clinics', label: t('as_tab_clinics'), icon: 'building' }, { v: 'tickets', label: t('as_tab_tickets'), icon: 'alert' },
-          { v: 'find', label: t('as_tab_find'), icon: 'search' }, { v: 'stats', label: t('as_tab_stats'), icon: 'chart' }], AS.tab) +
+          { v: 'spares', label: t('as_tab_spares'), icon: 'package' }, { v: 'find', label: t('as_tab_find'), icon: 'search' }, { v: 'stats', label: t('as_tab_stats'), icon: 'chart' }], AS.tab) +
         (AS.tab === 'tickets' ? '<div id="asChips"></div><div class="list stagger" id="asTickets">' + skeletonList(2) + '</div>'
           : AS.tab === 'clinics' ? AS_LOOK_HTML() + '<div class="stack" id="asClinics">' + skeletonList(2) + '</div>'
+          : AS.tab === 'spares' ? '<div id="asSpares">' + skeletonList(2) + '</div>'
           : AS.tab === 'find' ? '<div class="input-icon">' + icon('search') + '<input class="input" id="asFindQ" dir="ltr" placeholder="' + esc(t('as_find_ph')) + '"></div><div class="stack" id="asFound"></div>'
           : '<div id="asStats">' + skeletonList(2) + '</div>');
     }
@@ -7763,11 +7770,12 @@ VIEWS.assets = {
       return;
     }
     if (S.user.screen === 'procurement' && AS.tab === 'stats') { asStatsLoad('#asStats'); return; }
+    if (S.user.screen === 'procurement' && AS.tab === 'spares') { spLoad(); return; }
     const lq = $('#asLookQ', root);
     if (lq) { lq.addEventListener('input', debounce(asLookRun, 150)); asLookRun(); }
     asLoad();
   },
-  refresh() { asLoad(true); }
+  refresh() { if (S.user.screen === 'procurement' && AS.tab === 'spares') spLoad(); else asLoad(true); }
 };
 SEG_HANDLERS.asTab = v => { AS.tab = v; go('assets', true); };
 SEG_HANDLERS.navSub = v => go(v);
@@ -8195,7 +8203,32 @@ function openAssetTicket(id, replace) {
   };
   swr('getAssetTicket', [id], apply, e => { if (document.contains(m.el)) $('.modal-body', m.el).innerHTML = emptyState('alert', errMsg(e)); });
 }
+/* استبدال فوري: قطعة من الاحتياطي الجاهز أو قطعة جديدة برقمها — والمُبلَّغ عنها تذهب للاحتياطي قيد الصيانة */
+function asSwapModal(tk) {
+  call('getSparePool').then(pool => {
+    const ready = (pool.ready || []).filter(x => x.item === tk.item);
+    const m = openModal({ title: esc(t('ta_swap')), sub: esc(tk.id + ' · ' + tk.item + (tk.serial ? ' #' + tk.serial : '') + ' · ' + tk.clinic), icon: 'refresh', size: 'sm',
+      body: '<div class="hint">' + icon('info', 'i-sm') + ' ' + esc(t('sw_hint')) + '</div>' +
+        '<div class="field"><span class="label">' + esc(t('sw_from')) + '</span><div class="stack" style="gap:6px">' +
+          ready.map((x, i) => '<label class="nt-ck"><input type="radio" name="swSrc" value="' + esc(x.id) + '"' + (i === 0 ? ' checked' : '') + '> ' + esc(t('sw_spare')) + ' <b dir="ltr">' + esc(x.serial || x.id) + '</b></label>').join('') +
+          '<label class="nt-ck"><input type="radio" name="swSrc" value=""' + (ready.length ? '' : ' checked') + '> ' + esc(t('sw_new')) + '</label></div></div>' +
+        '<div class="field' + (ready.length ? ' hidden' : '') + '" id="swNewF"><label for="swSerial">' + esc(t('as_serial')) + '</label><input class="input" id="swSerial" dir="ltr" maxlength="80"></div>' +
+        '<div class="field"><label for="swVendor">' + esc(t('tk_vendor')) + ' <span class="hint">· ' + esc(t('optional')) + '</span></label><input class="input" id="swVendor" maxlength="120"></div>' +
+        '<div class="field"><label for="swNote">' + esc(t('lab_note')) + ' <span class="hint">· ' + esc(t('optional')) + '</span></label><textarea class="textarea" id="swNote" rows="2" maxlength="500"></textarea></div>' +
+        '<div class="field-error hidden" id="swErr">' + icon('alert', 'i-sm') + '<span></span></div>',
+      foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="swOk">' + icon('refresh', 'i-sm') + esc(t('ta_swap')) + '</button>' });
+    $$('[name="swSrc"]', m.el).forEach(r => r.addEventListener('change', () => $('#swNewF', m.el).classList.toggle('hidden', !!$('[name="swSrc"]:checked', m.el).value)));
+    $('#swOk', m.el).addEventListener('click', e => {
+      const b = e.currentTarget, err = $('#swErr', m.el), spareId = $('[name="swSrc"]:checked', m.el).value;
+      busy(b, true);
+      call('updateAssetTicket', tk.id, 'swap', { spareId: spareId, serial: $('#swSerial', m.el).value.trim(), vendor: $('#swVendor', m.el).value.trim(), note: $('#swNote', m.el).value.trim() })
+        .then(() => { busy(b, false); closeModal(m); toast(t('sw_done'), 'success'); openAssetTicket(tk.id, true); if (S.view === 'assets') asLoad(true); loadAlerts(); })
+        .catch(er => { busy(b, false); err.querySelector('span').textContent = errMsg(er); err.classList.remove('hidden'); });
+    });
+  }).catch(e => toast(errMsg(e), 'error'));
+}
 function asTicketAction(tk, a) {
+  if (a === 'swap') return asSwapModal(tk);
   if (a === 'replace') { asCfg().then(() => asIssueModal(tk.clinic, { item: tk.item, ticketId: tk.id, onDone: () => openAssetTicket(tk.id, true) })); return; }
   const st = { photo: '' };
   const needPhoto = a === 'receive' || a === 'note';
@@ -8223,6 +8256,48 @@ function asTicketAction(tk, a) {
   });
 }
 
+/* المخزون الاحتياطي: القطع المستبدَلة تحت التصليح، والجاهزة للاستبدال الفوري */
+let SP = null;
+function spLoad() { return call('getSparePool').then(d => { SP = d; spRender(); }).catch(e => { const b = $('#asSpares'); if (b) b.innerHTML = emptyState('alert', errMsg(e)); }); }
+function spRender() {
+  const box = $('#asSpares'); if (!box || !SP) return;
+  const unit = (x, acts) => '<div class="as-row"><div><b>' + esc(x.item) + '</b> <span dir="ltr" class="mono">' + esc(x.serial || x.id) + '</span>' +
+    (x.from ? '<div class="hint">' + esc(t('sp_from', { c: x.from })) + (x.ticket ? ' · ' + esc(x.ticket) : '') + (x.vendor ? ' · ' + esc(x.vendor) : '') + '</div>' : '') + '</div><div class="as-acts">' + acts + '</div></div>';
+  box.innerHTML = '<div class="stack" style="gap:16px"><div class="hint">' + icon('info', 'i-sm') + ' ' + esc(t('sp_hint')) + '</div>' +
+    '<section class="card"><div class="card-head"><h3>' + icon('tool') + esc(t('sp_repair')) + ' <span class="count-pill">' + SP.repair.length + '</span></h3></div><div class="card-body as-clinic">' +
+      (SP.repair.length ? SP.repair.map(x => unit(x, '<button class="btn btn-soft btn-sm" data-act="spAct" data-a="ready" data-id="' + esc(x.id) + '">' + icon('checkc', 'i-sm') + esc(t('sp_ready_btn')) + '</button>' +
+        '<button class="btn btn-danger-soft btn-sm" data-act="spAct" data-a="damaged" data-id="' + esc(x.id) + '">' + icon('xc', 'i-sm') + esc(t('ta_damaged')) + '</button>')).join('') : emptyState('tool', t('sp_none_repair'))) + '</div></section>' +
+    '<section class="card"><div class="card-head"><h3>' + icon('package') + esc(t('sp_ready')) + ' <span class="count-pill">' + SP.ready.length + '</span></h3>' +
+      '<button class="btn btn-soft btn-sm" data-act="spAdd">' + icon('plus', 'i-sm') + esc(t('sp_add')) + '</button></div><div class="card-body as-clinic">' +
+      (SP.ready.length ? SP.ready.map(x => unit(x, '')).join('') : emptyState('package', t('sp_none_ready'))) + '</div></section></div>';
+}
+ACT.spAct = el => {
+  const a = el.dataset.a, x = SP.repair.find(r => r.id === el.dataset.id) || {};
+  const m = openModal({ title: esc(a === 'ready' ? t('sp_ready_btn') : t('ta_damaged')), sub: esc(x.item + (x.serial ? ' #' + x.serial : '')), icon: a === 'ready' ? 'checkc' : 'xc', size: 'sm',
+    body: (a === 'ready' ? '<div class="field"><label for="spCost">' + esc(t('tk_repair_cost')) + ' <span class="hint">· ' + esc(t('optional')) + '</span></label><input class="input" id="spCost" inputmode="decimal"></div>'
+      : '<div class="field"><label for="spLoss">' + esc(t('tk_loss')) + ' <span class="hint">· ' + esc(t('tk_loss_hint')) + '</span></label><input class="input" id="spLoss" inputmode="decimal"></div>') +
+      '<div class="field"><label for="spNote">' + esc(t('lab_note')) + '</label><input class="input" id="spNote" maxlength="300"></div><div class="field-error hidden" id="spErr">' + icon('alert', 'i-sm') + '<span></span></div>',
+    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="spOk">' + icon('check', 'i-sm') + esc(t('save')) + '</button>' });
+  $('#spOk', m.el).addEventListener('click', e => {
+    const b = e.currentTarget, g = id => { const i = $('#' + id, m.el); return i ? i.value.trim() : ''; }; busy(b, true);
+    call('sparePoolAction', { action: a, assetId: x.id, cost: g('spCost'), loss: g('spLoss'), note: g('spNote') })
+      .then(d => { busy(b, false); closeModal(m); SP = d; spRender(); toast(t('tk_saved'), 'success'); })
+      .catch(er => { busy(b, false); const err = $('#spErr', m.el); err.querySelector('span').textContent = errMsg(er); err.classList.remove('hidden'); });
+  });
+};
+ACT.spAdd = () => {
+  const m = openModal({ title: esc(t('sp_add')), icon: 'package', size: 'sm',
+    body: '<div class="field"><label for="spItem">' + esc(t('as_item')) + '</label><select class="select" id="spItem">' + (SP.items || []).map(i => '<option>' + esc(i) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label for="spSerial">' + esc(t('as_serial')) + '</label><input class="input" id="spSerial" dir="ltr" maxlength="80"></div><div class="field-error hidden" id="spErr">' + icon('alert', 'i-sm') + '<span></span></div>',
+    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="spOk">' + icon('plus', 'i-sm') + esc(t('sp_add')) + '</button>' });
+  $('#spOk', m.el).addEventListener('click', e => {
+    const b = e.currentTarget; busy(b, true);
+    call('sparePoolAction', { action: 'add', item: $('#spItem', m.el).value, serial: $('#spSerial', m.el).value.trim() })
+      .then(d => { busy(b, false); closeModal(m); SP = d; spRender(); toast(t('tk_saved'), 'success'); })
+      .catch(er => { busy(b, false); const err = $('#spErr', m.el); err.querySelector('span').textContent = errMsg(er); err.classList.remove('hidden'); });
+  });
+};
+
 /* الإدارة / الجودة / المالية: مؤشرات العهدة */
 VIEWS.assetsdash = {
   title: 'nav_assets_dash', get sub() { return noPrices() ? 'sub_assets_dash_np' : 'sub_assets_dash'; },
@@ -8237,7 +8312,7 @@ function asStatsLoad(sel, silent) {
 function asStatsHtml(st) {
   const s = st.summary;
   const tiles = [['tool', 'var(--t-blue)', t('as_k_units'), fmtNum(s.units, 0)], ['tag', 'var(--t-indigo)', t('as_k_value'), money(s.activeValue)],
-    ['alert', 'var(--t-amber)', t('as_k_tickets'), fmtNum(s.tickets, 0) + ' · ' + t('as_k_open') + ' ' + s.open], ['checkc', 'var(--t-green)', t('as_k_repaired'), fmtNum(s.repaired, 0)],
+    ['alert', 'var(--t-amber)', t('as_k_tickets'), fmtNum(s.tickets, 0) + ' · ' + t('as_k_open') + ' ' + s.open], ['checkc', 'var(--t-green)', t('as_k_repaired'), fmtNum(s.repaired, 0)], ['refresh', 'var(--t-teal)', t('tk_swapped'), fmtNum(s.swapped || 0, 0)],
     ['xc', 'var(--t-red)', t('as_k_damaged'), fmtNum(s.damaged + s.lost, 0)], ['tool', 'var(--t-violet)', t('as_k_repair'), money(s.repairCost)],
     ['alert', 'var(--t-red)', t('as_k_loss'), money(s.lossValue)], ['cart', 'var(--t-orange)', t('as_k_total'), money(s.total)], ['building', 'var(--t-red)', t('as_k_short'), fmtNum(s.shortageUnits, 0)]];
   const cols = k => [
@@ -8250,6 +8325,12 @@ function asStatsHtml(st) {
         { h: t('as_standard'), num: 1, v: r => r.standard }, { h: t('as_in_clinic'), num: 1, v: r => r.inClinic }, { h: t('as_away'), num: 1, v: r => r.away },
         { h: t('as_shortage'), num: 1, v: r => '<b style="color:var(--t-red)">' + r.shortage + '</b>' }], t('as_none_short')) + '</div></section>' +
     '<section class="card"><div class="card-head"><h2>' + icon('building') + esc(t('as_by_clinic')) + '</h2></div><div class="card-body">' + rpTable(st.byClinic, cols('clinic')) + '</div></section>' +
+    '<div class="grid-2"><section class="card"><div class="card-head"><div><h3>' + icon('user') + esc(t('as_by_nurse')) + '</h3><div class="hint">' + esc(t('as_by_nurse_h')) + '</div></div></div><div class="card-body">' +
+      rpTable(st.byNurse || [], [{ h: t('nurse'), v: r => '<b>' + esc(r.name) + '</b><div class="hint">' + esc((r.clinics || []).join('، ')) + '</div>' }, { h: t('as_k_tickets'), num: 1, v: r => '<b>' + fmtNum(r.tickets, 0) + '</b>' },
+        { h: t('as_top_item'), v: r => esc(r.topItem || '—') }, { h: t('as_k_damaged'), num: 1, v: r => r.damaged + r.lost ? '<b style="color:var(--t-red)">' + (r.damaged + r.lost) + '</b>' : '0' }], '—') + '</div></section>' +
+      '<section class="card"><div class="card-head"><div><h3>' + icon('alert') + esc(t('as_by_combo')) + '</h3><div class="hint">' + esc(t('as_by_combo_h')) + '</div></div></div><div class="card-body">' +
+      rpTable(st.byClinicItem || [], [{ h: t('clinic'), v: r => '<b>' + esc(r.clinic) + '</b> ' + (r.branch ? branchTag(r.branch) : '') }, { h: t('as_item'), v: r => esc(r.item) },
+        { h: t('as_k_tickets'), num: 1, v: r => '<b' + (r.tickets > 2 ? ' style="color:var(--t-red)"' : '') + '>' + fmtNum(r.tickets, 0) + '</b>' }, { h: t('as_k_total'), num: 1, v: r => fmtNum(r.total, 2) }], '—') + '</div></section></div>' +
     '<div class="grid-2"><section class="card"><div class="card-head"><h3>' + icon('tool') + esc(t('as_by_item')) + '</h3></div><div class="card-body">' + rpTable(st.byItem, cols('as_item')) + '</div></section>' +
       '<section class="card"><div class="card-head"><h3>' + icon('refresh') + esc(t('as_serials_top')) + '</h3></div><div class="card-body">' +
         rpTable(st.serials, [{ h: t('as_serial'), v: r => '<b dir="ltr">' + esc(r.serial) + '</b> <span class="muted">' + esc(r.item) + '</span>' }, { h: t('clinic'), v: r => esc(r.clinic) },
@@ -8827,6 +8908,9 @@ VIEWS.users = {
   render() {
     return '<section class="card"><div class="card-head"><h2>' + icon('users') + esc(t('users_list')) + ' <span class="count-pill" id="uCount">…</span></h2>' +
       '<div class="row-wrap"><div class="input-icon" style="width:240px">' + icon('search') + '<input class="input" data-input="userQ" value="' + esc(S.admin.q) + '" placeholder="' + esc(t('search_users')) + '"></div>' +
+      '<select class="select" id="uRoleF" data-change="userRoleF" style="width:auto" aria-label="' + esc(t('role')) + '"></select>' +
+      '<select class="select" id="uDepF" data-change="userDepF" style="width:auto" aria-label="' + esc(t('usr_spec')) + '"><option value="">' + esc(t('usr_all_specs')) + '</option><option value="أسنان"' + (S.admin.dep === 'أسنان' ? ' selected' : '') + '>' + esc(t('dept_dental_staff')) + '</option><option value="جلدية"' + (S.admin.dep === 'جلدية' ? ' selected' : '') + '>' + esc(t('dept_derma_staff')) + '</option></select>' +
+      '<button class="btn btn-soft" data-act="usersXlsx">' + icon('file', 'i-sm') + esc(t('usr_xlsx')) + '</button>' +
       '<button class="btn btn-primary" data-act="userNew">' + icon('plus', 'i-sm') + esc(t('add_user')) + '</button></div></div>' +
       '<div class="card-body stack">' + (S.hasAdmin ? '' : '<div class="alert danger"><span class="alert-ic">' + icon('shield') + '</span><span><b>' + esc(t('no_admin_title')) + '</b> ' + esc(t('no_admin_hint')) + '</span></div>') +
       '<div id="uLinks"></div><div id="uTable"><div class="skel" style="height:120px"></div></div></div></section>' +
@@ -8918,9 +9002,38 @@ function renderDoctorLinks() {
     : '';
 }
 ACT.userQ = debounce(el => { S.admin.q = el.value.trim().toLowerCase(); renderUsers(); }, 120);
+ACT.userRoleF = el => { S.admin.role = el.value; renderUsers(); };
+ACT.userDepF = el => { S.admin.dep = el.value; renderUsers(); };
+/* تخصص الحساب: القسم المحدد له، وإلا من نوع عيادته */
+function userSpec(u) {
+  if (u.department) return u.department;
+  const ds = String(u.clinic || '').split(',').map(c => clinicDeptOf(c.trim()) || deptOfText(c)).filter(Boolean);
+  return ds.length ? ds.filter((d, i) => ds.indexOf(d) === i).join(' / ') : '';
+}
+function usersFiltered() {
+  return S.admin.users.filter(u => (!S.admin.q || (u.name + ' ' + u.role + ' ' + u.clinic + ' ' + u.email).toLowerCase().indexOf(S.admin.q) !== -1) &&
+    (!S.admin.role || u.role === S.admin.role) && (!S.admin.dep || userSpec(u).indexOf(S.admin.dep) !== -1));
+}
+ACT.usersXlsx = () => {
+  const list = usersFiltered();
+  if (!list.length) return toast(t('no_match'), 'warning');
+  const head = [t('name'), t('role'), t('usr_spec'), t('branch'), t('clinic'), t('usr_doctors')];
+  const data = list.map(u => [u.name, u.role, userSpec(u) ? userSpec(u).split(' / ').map(d => d === 'أسنان' ? t('dept_dental_staff') : d === 'جلدية' ? t('dept_derma_staff') : d).join(' / ') : '', u.branch || '', u.clinic || '', (u.doctors || u.linked || []).join('، ')]);
+  const blob = xlsxBlob(t('nav_users').slice(0, 30), head, data, [26, 16, 14, 14, 30, 36]);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = 'masarx-users' + (S.admin.role ? '-' + (roleScreenOf(S.admin.role) || 'role') : '') + (S.admin.dep ? '-' + (S.admin.dep === 'جلدية' ? 'derma' : 'dental') : '') + '-' + todayStr() + '.xlsx';
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+};
 function renderUsers() {
-  const list = S.admin.users.filter(u => !S.admin.q || (u.name + ' ' + u.role + ' ' + u.clinic + ' ' + u.email).toLowerCase().indexOf(S.admin.q) !== -1);
-  $('#uCount').textContent = S.admin.users.length;
+  const rf = $('#uRoleF');
+  if (rf) {
+    const cnt = {}; S.admin.users.forEach(u => { cnt[u.role] = (cnt[u.role] || 0) + 1; });
+    const roles = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]);
+    if (S.admin.role && !cnt[S.admin.role]) S.admin.role = '';
+    rf.innerHTML = '<option value="">' + esc(t('usr_all_roles', { n: S.admin.users.length })) + '</option>' + roles.map(r => '<option value="' + esc(r) + '"' + (S.admin.role === r ? ' selected' : '') + '>' + esc(r + ' (' + cnt[r] + ')') + '</option>').join('');
+  }
+  const list = usersFiltered();
+  $('#uCount').textContent = (S.admin.role || S.admin.dep || S.admin.q) ? list.length + ' / ' + S.admin.users.length : S.admin.users.length;
   $('#uTable').innerHTML = list.length ? '<div class="table-wrap"><table class="table"><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('role')) + '</th><th>' + esc(t('clinic')) + '</th><th>' + esc(t('email')) + '</th><th></th></tr></thead><tbody>' +
     list.map(u => '<tr><td><div class="row" style="gap:10px"><span class="avatar" style="width:30px;height:30px;border-radius:9px;font-size:12px">' + esc(initials(u.name)) + '</span><b>' + esc(u.name) + '</b></div></td>' +
       '<td><span class="badge" style="--tone:' + (SCREEN_TONE[u.screen] || 'var(--t-gray)') + '"><i class="dot"></i>' + esc(u.role) + '</span>' + (u.branch ? ' ' + branchTag(u.branch) : '') + (u.department && u.screen !== 'nurse' ? ' ' + deptTag(u.department, true) : '') + ((u.screen === 'doctor' || u.screen === 'branch') && u.priceView === 'all' ? ' <span class="tag pv">' + icon('cart') + esc(t('pv_all')) + '</span>' : '') + '</td>' +
@@ -11199,6 +11312,24 @@ printReport = function(html) {
     else if (b.dataset.x === 'share') { const f = exReportFile(html); if (exCanShare(f)) exShare(f).catch(er => toast(errMsg(er), 'error')); else window.open(URL.createObjectURL(f), '_blank'); }
   });
 };
+Object.assign(I18N.ar, { asv_reported: 'مُبلَّغ عنها — بانتظار استلام التموين', as_reported_in: 'منها {n} مُبلَّغ عنها',
+  ERR_ASSET_OVER_STD: 'لا يمكن طلب «{item}» فوق معيار العيادة — {clinic}: المعيار {std}، الموجود (مع ما عند التموين/الصيانة) {have}، وفي طلبات مفتوحة {pending}، المتاح الآن {left}. إذا كانت أداة خربانة: سوّي بلاغ، وبعد ما يقرر التموين أنها تالفة يُفتح طلب التعويض.' });
+Object.assign(I18N.en, { asv_reported: 'Reported — awaiting procurement pickup', as_reported_in: '{n} reported',
+  ERR_ASSET_OVER_STD: 'You can’t order “{item}” above the clinic standard — {clinic}: standard {std}, on hand (incl. with procurement/repair) {have}, in open requests {pending}, available now {left}. For a faulty tool: report it; a replacement opens once procurement marks it damaged.' });
+Object.assign(I18N.ar, { ta_swap: 'استبدال فوري', tk_swapped: 'استُبدلت فوراً', asv_spare: 'احتياطي جاهز', as_tab_spares: 'الاحتياطي',
+  sw_hint: 'العيادة تأخذ قطعة الآن وتصير عهدتها، والقطعة المُبلَّغ عنها تنتقل للمخزون الاحتياطي قيد الصيانة.', sw_from: 'القطعة البديلة', sw_spare: 'من الاحتياطي الجاهز', sw_new: 'قطعة جديدة (أدخل رقمها)', sw_done: 'تم الاستبدال — العيادة مكتملة والأصلية في الاحتياطي قيد الصيانة',
+  sp_hint: 'القطع المستبدَلة من العيادات تُصلَّح هنا ثم تصير احتياطياً جاهزاً للاستبدال الفوري القادم بدل الشراء.', sp_repair: 'قيد الصيانة', sp_ready: 'احتياطي جاهز', sp_ready_btn: 'تصلّحت — احتياطي جاهز', sp_add: 'إضافة قطعة احتياطية',
+  sp_none_repair: 'لا توجد قطع تحت الصيانة', sp_none_ready: 'لا يوجد احتياطي جاهز', sp_from: 'من {c}', ERR_SPARE_NOT_READY: 'القطعة ليست احتياطياً جاهزاً لنفس الأداة',
+  as_by_nurse: 'الأكثر تبليغاً', as_by_nurse_h: 'من بلّغ، كم مرة، وعن أي أداة غالباً — لمعالجة السبب (استخدام، تعقيم، تدريب)', as_top_item: 'الأداة الأكثر', as_by_combo: 'عيادة × أداة تتكرر', as_by_combo_h: 'نفس الأداة في نفس العيادة — مؤشر مشكلة تحتاج معالجة' });
+Object.assign(I18N.en, { ta_swap: 'Swap now', tk_swapped: 'Swapped', asv_spare: 'Ready spare', as_tab_spares: 'Spares',
+  sw_hint: 'The clinic gets a unit now as its custody; the reported unit moves to the spare pool under repair.', sw_from: 'Replacement unit', sw_spare: 'From ready spares', sw_new: 'New unit (enter its serial)', sw_done: 'Swapped — the clinic is complete; the original is in the spare pool under repair',
+  sp_hint: 'Units swapped out of clinics are repaired here, then become ready spares for the next instant swap instead of buying new.', sp_repair: 'Under repair', sp_ready: 'Ready spares', sp_ready_btn: 'Repaired — ready spare', sp_add: 'Add a spare unit',
+  sp_none_repair: 'No units under repair', sp_none_ready: 'No ready spares', sp_from: 'from {c}', ERR_SPARE_NOT_READY: 'That unit is not a ready spare of the same tool',
+  as_by_nurse: 'Most reports by', as_by_nurse_h: 'Who reports, how often and which tool — to fix the cause (usage, sterilization, training)', as_top_item: 'Top tool', as_by_combo: 'Clinic × tool repeats', as_by_combo_h: 'Same tool, same clinic — a problem to address' });
+Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارجي', ext_wait_tag: 'بانتظار المورد: {n} صنف', ext_wait_exp: 'الوصول المتوقع {d}' });
+Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
+Object.assign(I18N.ar, { usr_spec: 'التخصص', usr_all_specs: 'كل التخصصات', usr_all_roles: 'كل الأدوار ({n})', usr_xlsx: 'تصدير Excel', usr_doctors: 'الأطباء المرتبطون' });
+Object.assign(I18N.en, { usr_spec: 'Specialty', usr_all_specs: 'All specialties', usr_all_roles: 'All roles ({n})', usr_xlsx: 'Export Excel', usr_doctors: 'Linked doctors' });
 Object.assign(I18N.ar, { cmp_dept_dental: 'بلاغات الأسنان', cmp_dept_derma: 'بلاغات الجلدية', cmp_dept_other: 'بلاغات أخرى' });
 Object.assign(I18N.en, { cmp_dept_dental: 'Dental tickets', cmp_dept_derma: 'Dermatology tickets', cmp_dept_other: 'Other tickets' });
 /* ---------- الطارئ والشهري (التقارير): كم طارئ وكم شهري لكل طبيب / عيادة / فرع، وأكثر أصناف الطارئ ---------- */
