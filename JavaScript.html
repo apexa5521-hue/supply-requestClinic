@@ -3536,7 +3536,7 @@ function procCard(r) {
       '<input type="checkbox" class="check" data-change="procSel" data-id="' + esc(r.id) + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(r.id) + '">' +
       '<div class="grow clickable" data-act="procToggle" data-id="' + esc(r.id) + '" style="cursor:pointer"><div class="row-wrap"><span class="req-id">' + esc(r.id) + '</span>' + typeTag(r.type, r.exempt) + bdTag(r) + branchTag(r.branch) + deptTag(r.department, true) + arrivedTag(r) + noteTags(r) +
         '</div>' + whoLine(r) +
-        '<div class="req-sub">' + stageStamp(r) + '<span>' + icon('package') + esc(t('items_count', { n: r.itemCount || 0 })) + '</span>' + extWaitTag(r) + '</div>' + journeyHtml(r) + slaBar(r) + nowBox(r) + itemsPreview(r) + shipTrack(r) + cancelBox(r) + '</div>' +
+        '<div class="req-sub">' + stageStamp(r) + '<span>' + icon('package') + esc(t('items_count', { n: r.itemCount || 0 })) + '</span>' + extWaitTag(r) + '</div>' + journeyHtml(r) + slaBar(r) + nowBox(r) + itemsPreview(r) + shipTrack(r) + transitLine(r) + cancelBox(r) + '</div>' +
       '<div class="req-side">' + badge(r.status, r) + '</div>' +
     '</div>' +
     '<div class="req-actions">' +
@@ -11235,7 +11235,7 @@ bxCard = function(b) {
       (hist.length ? '<div class="sh-hist">' + hist.map(h => '<div class="hint">' + icon('refresh', 'i-sm') + ' ' + esc(t('rs_line', { from: h.from || t('rs_any'), to: h.to || t('rs_any'), by: h.by, d: fmtStamp(h.at), r: h.reason })) + '</div>').join('') + '</div>' : '') + '</div>';
   }).join('') + '</div>' : '';
   html = html.replace('</div><div class="req-side">', line + ships + '</div><div class="req-side">');
-  if (!bxRO() && !b.pickedBy) html = html.replace('<div class="req-actions">', '<div class="req-actions"><button class="btn btn-primary btn-sm" data-act="bxAssign" data-id="' + esc(b.id) + '">' + icon('user', 'i-sm') +
+  if (!bxRO() && !b.pickedBy && !(b.loads || []).some(l => (l.history || []).length)) html = html.replace('<div class="req-actions">', '<div class="req-actions"><button class="btn btn-primary btn-sm" data-act="bxAssign" data-id="' + esc(b.id) + '">' + icon('user', 'i-sm') +
     esc(b.driver ? mtkText('تغيير السواق', 'Change driver') : mtkText('توزيع على سواق', 'Assign driver')) + '</button>');
   return html;
 };
@@ -11268,30 +11268,49 @@ ACT.bxAssign = el => {
       .catch(er => { busy(btn, false); pkErr(m, er); });
   });
 };
+/* تغيير سواق طلب واحد (شحنة) — من البوكسات أو من بطاقة الطلب نفسها. لا يمس أي طلب ثاني */
+function openShipReassign(o, onDone) {
+  const cur = o.driver || '';
+  const ask = BX.data && BX.data.drivers ? Promise.resolve(BX.data.drivers) : call('getBoxes').then(d => { BX.data = d; return d.drivers || []; }).catch(() => []);
+  ask.then(all => {
+    const names = (all || []).filter(n => n !== cur);
+    const m = openModal({ title: esc(t('rs_title')) + ' · <span class="mono">' + esc(o.request) + '</span>' + (o.batch > 1 ? ' · ' + esc(t('drb_ship', { n: o.batch })) : ''), icon: 'refresh', size: 'sm',
+      sub: esc((cur ? t('rs_now', { d: cur }) : t('rs_any')) + (o.picked ? ' · ' + t('rs_picked') : '')),
+      body: '<div class="field"><label for="rsTo">' + esc(t('rs_to')) + '</label><select class="select" id="rsTo"><option value="">' + esc(t('rs_pick')) + '</option>' +
+          names.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('') + '<option value="__new">' + esc(mtkText('+ سواق جديد…', '+ New driver…')) + '</option></select></div>' +
+        '<div class="field hidden" id="rsNewF"><label for="rsNew">' + esc(mtkText('اسم السواق الجديد', 'New driver name')) + '</label><input class="input" id="rsNew" maxlength="60"></div>' +
+        '<div class="field"><label for="rsWhy">' + esc(t('rs_reason')) + '</label><textarea class="textarea" id="rsWhy" rows="2" maxlength="300" placeholder="' + esc(t('rs_reason_ph')) + '"></textarea></div>' +
+        (o.picked ? '<div class="alert warning"><span class="alert-ic">' + icon('alert') + '</span><span>' + esc(t('rs_picked_warn', { d: cur })) + '</span></div>' : '') +
+        '<div class="hint">' + icon('info', 'i-sm') + ' ' + esc(t('rs_hint')) + '</div><div class="field-error hidden">' + icon('alert', 'i-sm') + '<span></span></div>',
+      foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="rsOk">' + icon('check', 'i-sm') + esc(t('rs_btn')) + '</button>' });
+    $('#rsTo', m.el).addEventListener('change', e => { $('#rsNewF', m.el).classList.toggle('hidden', e.target.value !== '__new'); });
+    $('#rsOk', m.el).addEventListener('click', e => {
+      const sel = $('#rsTo', m.el).value, to = sel === '__new' ? $('#rsNew', m.el).value.trim() : sel, why = $('#rsWhy', m.el).value.trim();
+      if (!to) return pkErr(m, new Error(sel === '__new' ? 'ERR_DRIVER_NAME' : 'ERR_REQUIRED'));
+      if (why.length < 3) return pkErr(m, new Error('ERR_REASON_REQUIRED'));
+      const btn = e.currentTarget; busy(btn, true);
+      call('reassignShipDriver', { key: o.key, driver: to, reason: why }).then(d => { closeModal(m); BX.data = d; toast(t('rs_done', { d: to }), 'success'); if (onDone) onDone(d); })
+        .catch(er => { busy(btn, false); pkErr(m, er); });
+    });
+  });
+}
 ACT.shReassign = el => {
   const b = ((BX.data && BX.data.boxes) || []).find(x => x.id === el.dataset.box) || {};
   const l = (b.loads || []).find(x => x.key === el.dataset.k); if (!l) return;
-  const cur = l.pickedBy || l.assigned || '';
-  const names = (BX.data.drivers || []).filter(n => n !== cur);
-  const m = openModal({ title: esc(t('rs_title')) + ' · <span class="mono">' + esc(l.request) + '</span>', icon: 'refresh', size: 'sm',
-    sub: esc((cur ? t('rs_now', { d: cur }) : t('rs_any')) + (l.pickedBy ? ' · ' + t('rs_picked') : '')),
-    body: '<div class="field"><label for="rsTo">' + esc(t('rs_to')) + '</label><select class="select" id="rsTo"><option value="">' + esc(t('rs_pick')) + '</option>' +
-        names.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('') + '<option value="__new">' + esc(mtkText('+ سواق جديد…', '+ New driver…')) + '</option></select></div>' +
-      '<div class="field hidden" id="rsNewF"><label for="rsNew">' + esc(mtkText('اسم السواق الجديد', 'New driver name')) + '</label><input class="input" id="rsNew" maxlength="60"></div>' +
-      '<div class="field"><label for="rsWhy">' + esc(t('rs_reason')) + '</label><textarea class="textarea" id="rsWhy" rows="2" maxlength="300" placeholder="' + esc(t('rs_reason_ph')) + '"></textarea></div>' +
-      (l.pickedBy ? '<div class="alert warning"><span class="alert-ic">' + icon('alert') + '</span><span>' + esc(t('rs_picked_warn', { d: l.pickedBy })) + '</span></div>' : '') +
-      '<div class="hint">' + icon('info', 'i-sm') + ' ' + esc(t('rs_hint')) + '</div><div class="field-error hidden">' + icon('alert', 'i-sm') + '<span></span></div>',
-    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="rsOk">' + icon('check', 'i-sm') + esc(t('rs_btn')) + '</button>' });
-  $('#rsTo', m.el).addEventListener('change', e => { $('#rsNewF', m.el).classList.toggle('hidden', e.target.value !== '__new'); });
-  $('#rsOk', m.el).addEventListener('click', e => {
-    const sel = $('#rsTo', m.el).value, to = sel === '__new' ? $('#rsNew', m.el).value.trim() : sel, why = $('#rsWhy', m.el).value.trim();
-    if (!to) return pkErr(m, new Error(sel === '__new' ? 'ERR_DRIVER_NAME' : 'ERR_REQUIRED'));
-    if (why.length < 3) return pkErr(m, new Error('ERR_REASON_REQUIRED'));
-    const btn = e.currentTarget; busy(btn, true);
-    call('reassignShipDriver', { key: l.key, driver: to, reason: why }).then(d => { closeModal(m); BX.data = d; toast(t('rs_done', { d: to }), 'success'); bxRender(); })
-      .catch(er => { busy(btn, false); pkErr(m, er); });
-  });
+  openShipReassign({ key: l.key, request: l.request, batch: l.batch, driver: l.pickedBy || l.assigned || '', picked: !!l.pickedBy }, () => bxRender());
 };
+ACT.reqReassign = el => {
+  const r = ((S.proc && S.proc.list) || []).find(x => x.id === el.dataset.id) || {};
+  const x = (r.transit || []).find(z => z.key === el.dataset.k); if (!x) return;
+  openShipReassign({ key: x.key, request: r.id, batch: x.batch, driver: x.driver, picked: x.picked }, () => loadProc(true));
+};
+/* على بطاقة الطلب: الشحنة مع أي سواق + «تغيير السواق» لهذا الطلب فقط */
+function transitLine(r) {
+  if (!r.transit || !r.transit.length || S.user.screen !== 'procurement') return '';
+  return r.transit.map(x => '<div class="ship-track rs-line">' + icon('truck', 'i-sm') + '<span>' + (x.batch > 1 ? esc(t('drb_ship', { n: x.batch })) + ' · ' : '') +
+    (x.driver ? esc(t(x.picked ? 'rs_with' : 'rs_assigned', { d: x.driver })) : esc(t('rs_unassigned'))) + '</span>' +
+    '<button class="btn btn-soft btn-sm" data-act="reqReassign" data-id="' + esc(r.id) + '" data-k="' + esc(x.key) + '">' + icon('refresh', 'i-sm') + esc(t('rs_change')) + '</button></div>').join('');
+}
 ACT.bxDrivers = () => {
   const m = openModal({ title: esc(mtkText('السواقين', 'Drivers')), icon: 'user', size: 'sm',
     body: '<div class="field"><label for="bdList">' + esc(mtkText('اسم في كل سطر', 'One name per line')) + '</label><textarea class="input" id="bdList" rows="6">' + esc(((BX.data && BX.data.drivers) || []).join('\n')) + '</textarea></div>' +
@@ -11522,6 +11541,8 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { rs_change: 'تغيير السواق', rs_with: 'مع السواق {d} (استلمها)', rs_assigned: 'مسندة إلى {d} — لم يستلمها بعد', rs_unassigned: 'بانتظار أي سواق' });
+Object.assign(I18N.en, { rs_change: 'Change driver', rs_with: 'With driver {d} (picked up)', rs_assigned: 'Assigned to {d} — not picked up yet', rs_unassigned: 'Waiting for any driver' });
 Object.assign(I18N.ar, { rs_btn: 'إعادة إسناد', rs_title: 'إعادة إسناد التوصيل', rs_now: 'الحالي: {d}', rs_any: 'أي سواق', rs_picked: 'استلمها', rs_to: 'يُسند إلى', rs_pick: '— اختر السواق —',
   rs_reason: 'السبب (إلزامي)', rs_reason_ph: 'مثال: السواق في إجازة / السيارة معطلة / ما يقدر يوصل اليوم', rs_hint: 'يُسجَّل في الطلب: كان لفلان ← صار لفلان مع السبب، ويوصل السواقين إشعار.',
   rs_picked_warn: '{d} استلمها فعلاً — بعد إعادة الإسناد تختفي من صفحته، والسواق الجديد يستلمها منه أو من التموين ويضغط «استلمت».', rs_done: 'أُسندت إلى {d}',

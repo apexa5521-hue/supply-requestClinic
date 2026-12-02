@@ -4885,9 +4885,12 @@ test('procurement reassigns a request to another driver with a reason: logged wa
   api(adm, 'createUser', { name: 'D.Khalid', password: '7171', role: 'نقل' });
   const nur = login('Nur', '7070'), dk = login('D.Khalid', '7171');
   const a = api(reem, 'createRequest', { doctor: 'د. سعد', type: 'طارئ', items: [{ name: 'PROPHY PASTE', qty: 2 }] }).id;
-  api(p, 'bulkUpdateStatus', [a], 'قيد التجهيز');
+  const other = api(reem, 'createRequest', { doctor: 'د. سعد', type: 'طارئ', items: [{ name: 'PROPHY PASTE', qty: 1 }, { name: 'DENTAL FLOSS', qty: 1 }] }).id;
+  api(p, 'bulkUpdateStatus', [a, other], 'قيد التجهيز');
   api(p, 'dispatchItems', a, ['PROPHY PASTE'], { owner: 'د. سعد', branch: 'جدة', driver: 'Nur' });
+  api(p, 'dispatchItems', other, ['PROPHY PASTE'], { owner: 'د. سعد', branch: 'جدة', driver: 'Nur' }); // نفس البوكس ونفس السواق
   const key = a + '#1';
+  assert.equal(api(p, 'getRequests', {}).find(r => r.id === a).transit[0].driver, 'Nur', 'the request card knows its driver');
   throwsCode(() => api(p, 'reassignShipDriver', { key, driver: 'D.Khalid', reason: '' }), 'ERR_REASON_REQUIRED');
   throwsCode(() => api(p, 'reassignShipDriver', { key, driver: 'Nur', reason: 'نفس السواق' }), 'ERR_SAME_DRIVER');
   throwsCode(() => api(nur, 'reassignShipDriver', { key, driver: 'D.Khalid', reason: 'x y z' }), 'ERR_FORBIDDEN');
@@ -4897,7 +4900,8 @@ test('procurement reassigns a request to another driver with a reason: logged wa
   assert.deepEqual([load.assigned, load.pickedBy], ['D.Khalid', ''], 'now assigned to the new driver, pickup reset');
   const h = load.history.filter(x => x.action === 'إعادة إسناد')[0];
   assert.deepEqual([h.from, h.to, h.reason, h.by], ['Nur', 'D.Khalid', 'السيارة تعطلت', 'علي'], 'history: was Nur → now D.Khalid with the reason');
-  assert.deepEqual(api(nur, 'getDriverBoard').tasks, [], 'the old driver no longer sees it');
+  assert.deepEqual(api(nur, 'getDriverBoard').tasks.map(x => x.request), [other], 'the old driver keeps his other request — only this one moved');
+  assert.equal(bx.boxes[0].loads.find(l => l.request === other).assigned, 'Nur', 'the other request in the same box is untouched');
   assert.deepEqual(api(dk, 'getDriverBoard').tasks.map(x => x.request), [a]);
   throwsCode(() => api(nur, 'driverDeliver', { key, to: 'جدة', photo: PNG }), 'ERR_NOT_PICKED');
   api(dk, 'driverPickup', { key });

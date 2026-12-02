@@ -1847,8 +1847,6 @@ function assignBoxDriver_(user, boxId, name) {
     if (name === b.driver) return;
     setMany_(t, [{ row: row, obj: { Driver: name, UpdatedAt: new Date(), UpdatedBy: user.name } }]);
     addBoxMove_(row, b.location, b.destination || b.location, name ? 'توزيع على السواق' : 'إلغاء التوزيع', user.name + (name ? ' ← ' + name : ''), '', '', '');
-    // الطلبات المحمّلة فيه تتبع السواق الجديد (ولو كان لها إسناد سابق)
-    b.loads.forEach(function (k) { addBoxMove_(row, b.location, b.destination || b.location, SHIP_REASSIGN_, user.name, '', k.split('#')[0], Number(k.split('#')[1]) || 0, '', { Driver: name, Note: 'تغيير سواق البوكس' }); });
     if (name && driverNames_().indexOf(name) === -1) writeDrivers_(driverNamesSaved_().concat([name]), user);
   });
   return true;
@@ -3949,6 +3947,12 @@ function getRequestsApi_(user, filters) {
   const dept = user.screen === 'procurement' ? userDept_(user) : '';
   const out = dept ? list.filter(function (r) { return deptMatch_(dept, r.department); }) : list;
   markExtWait_(out, user.screen === 'procurement' || user.screen === 'admin'); // أسماء الموردين للتموين والأدمن فقط
+  // شحنات الطلب اللي عند السواقين الآن (لتغيير السواق من بطاقة الطلب نفسه)
+  try {
+    const tr = {};
+    shipTasks_().forEach(function (x) { (tr[x.request] = tr[x.request] || []).push({ key: x.key, batch: x.batch, driver: x.pickedBy || x.assigned || '', picked: !!x.pickedBy }); });
+    out.forEach(function (r) { if (tr[r.id]) r.transit = tr[r.id]; });
+  } catch (e) { /* اختياري */ }
   return out;
 }
 /**
