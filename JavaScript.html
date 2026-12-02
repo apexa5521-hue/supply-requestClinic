@@ -4051,6 +4051,8 @@ ACT.dispatch = el => {
   call('dispatchItems', id, lines, boxes[id]).then(res => {
     toast(res.allSent ? t('dispatch_all_done') : t('dispatch_partial', { n: res.count, u: fmtNum(res.units, 0), r: fmtNum(res.remainingQty, 0), b: res.batch }), 'success', 12000);
     mtkShipPrintBtn(id, res.batch);
+    { const el2 = $('#toasts .toast:last-child'); if (el2 && res.batch) { el2.querySelector('.grow').insertAdjacentHTML('beforeend', ' <button type="button" class="btn btn-primary btn-sm sl-toast-btn">' + icon('file', 'i-sm') + esc(t('sl_print_one')) + '</button>');
+      el2.querySelector('.sl-toast-btn').addEventListener('click', () => shipLabelsFor({ request: id, batch: res.batch }).then(printShipLabels).catch(e => toast(errMsg(e), 'error'))); } }
     if (S.proc.pick) delete S.proc.pick[id];
     loadProcItems(id, true); loadProc(true); loadAlerts(); BX.data = null;
   }).catch(e => { busy(el, false); toast(errMsg(e), 'error'); });
@@ -4065,13 +4067,19 @@ VIEWS.drive = {
   title: 'nav_drive', sub: 'sub_drive',
   render() {
     return '<div class="drv-langs drb-langs" role="group">' + icon('globe', 'i-sm') + DRB_LANGS.map(l => '<button type="button" class="drv-lang" data-act="drbLang" data-l="' + l[0] + '" lang="' + l[0] + '" aria-pressed="' + (S.lang === l[0]) + '">' + esc(l[1]) + '</button>').join('') + '</div>' +
-      (S.driverLinkNote ? '<div class="alert info"><span class="alert-ic">' + icon('info') + '</span><span>' + esc(t('drv_link_off')) + '</span></div>' : '') + '<div id="drbList">' + skeletonList(2) + '</div><div id="drbDone"></div>';
+      (S.driverLinkNote ? '<div class="alert info"><span class="alert-ic">' + icon('info') + '</span><span>' + esc(t('drv_link_off')) + '</span></div>' : '') +
+      '<section class="card drb-scanbar"><div class="card-body"><button class="btn btn-primary drb-scan" data-act="drbScan">' + icon('image') + '<span>' + esc(t('sc_btn')) + '</span></button>' +
+        '<div class="drb-count" id="drbCount"></div>' +
+        '<form class="drb-code" id="drbCodeF" autocomplete="off"><input class="input mono" id="drbCode" inputmode="numeric" maxlength="12" placeholder="' + esc(t('sc_code_ph')) + '" aria-label="' + esc(t('sc_code_ph')) + '"><button class="btn" type="submit">' + esc(t('sc_open')) + '</button></form></div></section>' +
+      '<div id="drbList">' + skeletonList(2) + '</div><div id="drbDone"></div>';
   },
   mount() {
     // لغة السواق محفوظة له (عربي / English / বাংলা)
     const want = store.get('drvLang', '');
     if (want && want !== S.lang && DRB_LANGS.some(l => l[0] === want)) { S.lang = want; applyLang(); go('drive', true); return; }
-    S.driverLinkNote = false; drbLoad();
+    S.driverLinkNote = false;
+    $('#drbCodeF').addEventListener('submit', e => { e.preventDefault(); const v = $('#drbCode').value.trim(); if (v) drbOpenScan({ code: v }); });
+    drbLoad().then(() => { if (S.pendingShip) { const v = S.pendingShip; S.pendingShip = ''; drbOpenScan({ ship: v }); } });
   },
   refresh() { drbLoad(true); }
 };
@@ -4082,22 +4090,101 @@ function drbLoad(silent) {
 function drbRender() {
   const d = DRB.data, box = $('#drbList'); if (!d || !box) return;
   const mine = d.tasks.filter(x => x.picked), wait = d.tasks.filter(x => !x.picked);
+  const cnt = $('#drbCount'), total = (d.doneToday || 0) + d.tasks.length;
+  if (cnt) cnt.innerHTML = total ? '<b>' + esc(t('sc_count', { a: d.doneToday || 0, b: total })) + '</b><div class="progress"><i style="width:' + Math.round((d.doneToday || 0) / total * 100) + '%"></i></div>' : '';
+  // معك الآن: مجمعة حسب الفرع — الفرع الأول مفتوح والباقي مختصر
+  const groups = {}; mine.forEach(x => { (groups[x.destination || '—'] = groups[x.destination || '—'] || []).push(x); });
   const card = x => '<article class="card drb-card' + (x.picked ? ' on' : '') + (x.emergency ? ' urgent' : '') + '" id="drb-' + esc(x.key.replace('#', '-')) + '"><div class="card-body">' +
-    '<div class="between" style="gap:8px;flex-wrap:wrap"><div><div class="drb-dest">' + icon('pin') + esc(x.destination || '—') + '</div>' +
+    '<div class="between" style="gap:8px;flex-wrap:wrap"><div class="row" style="gap:12px;align-items:center"><div class="drb-bigcode mono">' + esc(x.code || '') + '</div><div><div class="drb-dest">' + icon('pin') + esc(x.destination || '—') + '</div>' +
       '<div class="drb-req"><b class="mono">' + esc(x.request) + '</b>' + (x.batch > 1 ? ' <span class="muted">· ' + esc(t('drb_ship', { n: x.batch })) + '</span>' : '') + (x.emergency ? ' <span class="tag late">' + icon('zap', 'i-sm') + esc(t('type_emergency')) + '</span>' : '') + '</div></div>' +
-      '<span class="badge" style="--tone:' + (x.picked ? 'var(--t-indigo)' : 'var(--t-blue)') + '"><i class="dot"></i>' + esc(t(x.picked ? 'drb_with_you' : 'drb_ready')) + '</span></div>' +
+      '</div><span class="badge" style="--tone:' + (x.picked ? 'var(--t-indigo)' : 'var(--t-blue)') + '"><i class="dot"></i>' + esc(t(x.picked ? 'drb_with_you' : 'drb_ready')) + '</span></div>' +
     '<div class="drb-to">' + icon('user', 'i-sm') + ' ' + esc(t('drv_to')) + ' <b>' + esc(x.nurse || '—') + '</b>' + (x.clinic ? ' <span class="muted">— ' + esc(x.clinic) + '</span>' : '') + '</div>' +
     (x.assigned && !x.picked ? '<div class="hint">' + icon('user', 'i-sm') + ' ' + esc(t('drb_assigned')) + '</div>' : '') +
     '<div class="drb-actions">' + (x.picked
       ? '<button class="btn btn-primary btn-lg" data-act="drbArrive" data-k="' + esc(x.key) + '">' + icon('image') + esc(t('drb_arrived')) + '</button>'
       : '<button class="btn btn-tone btn-lg" style="--tone:var(--t-indigo)" data-act="drbPick" data-k="' + esc(x.key) + '">' + icon('truck') + esc(t('drb_pick')) + '</button>') + '</div></div></article>';
-  box.innerHTML = (mine.length ? '<h3 class="drb-h">' + icon('truck') + esc(t('drb_h_mine', { n: mine.length })) + '</h3>' + mine.map(card).join('') : '') +
+  box.innerHTML = (mine.length ? '<h3 class="drb-h">' + icon('truck') + esc(t('drb_h_mine', { n: mine.length })) + '</h3>' +
+      Object.keys(groups).map((g, i) => '<details class="drb-grp"' + (i === 0 || Object.keys(groups).length === 1 ? ' open' : '') + '><summary>' + icon('pin', 'i-sm') + ' <b>' + esc(g) + '</b> <span class="count-pill">' + groups[g].length + '</span></summary>' + groups[g].map(card).join('') + '</details>').join('') : '') +
     (wait.length ? '<h3 class="drb-h">' + icon('package') + esc(t('drb_h_wait', { n: wait.length })) + '</h3>' + wait.map(card).join('') : '') +
     (!d.tasks.length ? emptyState('checkc', t('drb_none')) : '');
   const done = $('#drbDone');
   if (done) done.innerHTML = d.done.length ? '<section class="card"><div class="card-head"><h3>' + icon('checkc') + esc(t('drb_done_h')) + '</h3></div><div class="card-body"><div class="list">' +
-    d.done.map(x => '<div class="between drb-done"><span><b>' + esc(x.to) + '</b> · <span class="mono">' + esc(x.request) + '</span>' + (x.spot ? ' · ' + esc(x.spot) : '') + '</span><span class="hint">' + esc(fmtDateTime(x.at)) +
+    d.done.map(x => '<div class="between drb-done"><span>✅ <b class="mono">' + esc(x.code || '') + '</b> · <b>' + esc(x.to) + '</b> · <span class="mono">' + esc(x.request) + '</span>' + (x.spot ? ' · ' + esc(x.spot) : '') + '</span><span class="hint">' + esc(fmtDateTime(x.at)) +
       (x.photo ? ' · <a href="' + esc(x.photo) + '" target="_blank" rel="noopener">' + esc(t('drb_photo')) + '</a>' : '') + '</span></div>').join('') + '</div></div></section>' : '';
+}
+/* ---------- المسح: كاميرا داخل الموقع (BarcodeDetector، وإلا jsQR)، أو صورة، أو كتابة الرقم الكبير ---------- */
+let JSQR = null;
+function loadJsQr() {
+  if (window.jsQR) return Promise.resolve(window.jsQR);
+  return JSQR || (JSQR = new Promise((res, rej) => {
+    const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
+    sc.onload = () => window.jsQR ? res(window.jsQR) : rej(new Error('ERR_NETWORK')); sc.onerror = () => { JSQR = null; rej(new Error('ERR_NETWORK')); };
+    document.head.appendChild(sc);
+  }));
+}
+function qrFromCanvas(cv) {
+  if ('BarcodeDetector' in window) return new window.BarcodeDetector({ formats: ['qr_code'] }).detect(cv).then(r => (r[0] && r[0].rawValue) || '').catch(() => '');
+  return loadJsQr().then(f => { const c = cv.getContext('2d'), im = c.getImageData(0, 0, cv.width, cv.height), r = f(im.data, im.width, im.height); return (r && r.data) || ''; }).catch(() => '');
+}
+const shipFromText = v => { v = String(v || ''); const m = /[?&]ship=([^&#\s]+)/.exec(v); return m ? decodeURIComponent(m[1]) : (/^REQ-[\w-]+(_\d+)?$/i.test(v.trim()) ? v.trim() : ''); };
+ACT.drbScan = () => {
+  let stream = null, stop = false;
+  const m = openModal({ title: esc(t('sc_btn')), icon: 'image', size: 'sm',
+    body: '<div class="sc-wrap"><video id="scVid" playsinline muted></video><div class="sc-frame"></div></div><div class="hint" id="scMsg">' + esc(t('sc_aim')) + '</div>' +
+      '<label class="btn btn-soft" style="margin-top:8px">' + icon('image', 'i-sm') + esc(t('sc_photo')) + '<input type="file" accept="image/*" capture="environment" hidden id="scFile"></label>',
+    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('close')) + '</button>' });
+  const end = () => { stop = true; if (stream) stream.getTracks().forEach(k => k.stop()); };
+  const obs = new MutationObserver(() => { if (!document.contains(m.el)) { end(); obs.disconnect(); } }); obs.observe(document.body, { childList: true, subtree: true });
+  const found = txt => { const sh = shipFromText(txt); if (!sh) { $('#scMsg', m.el).textContent = t('sc_bad'); return false; } end(); closeModal(m); drbOpenScan({ ship: sh }); return true; };
+  const cv = document.createElement('canvas');
+  const tick = () => {
+    if (stop) return;
+    const v = $('#scVid', m.el); if (!v || !v.videoWidth) { setTimeout(tick, 250); return; }
+    cv.width = v.videoWidth; cv.height = v.videoHeight; cv.getContext('2d').drawImage(v, 0, 0);
+    qrFromCanvas(cv).then(txt => { if (!(txt && found(txt))) setTimeout(tick, 300); });
+  };
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }).then(st => {
+      stream = st; if (stop) return end(); const v = $('#scVid', m.el); v.srcObject = st; v.play().catch(() => {}); tick();
+    }).catch(() => { $('#scMsg', m.el).textContent = t('sc_nocam'); });
+  } else $('#scMsg', m.el).textContent = t('sc_nocam');
+  $('#scFile', m.el).addEventListener('change', e => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    const img = new Image(); img.onload = () => { const w = Math.min(1600, img.width), h = Math.round(img.height * w / img.width); cv.width = w; cv.height = h; cv.getContext('2d').drawImage(img, 0, 0, w, h);
+      qrFromCanvas(cv).then(txt => { if (!(txt && found(txt))) $('#scMsg', m.el).textContent = t('sc_bad'); }); URL.revokeObjectURL(img.src); };
+    img.src = URL.createObjectURL(f);
+  });
+};
+/* بعد المسح: الطلب له؟ لم يستلمه بعد ← «استلمته»؛ معه ← «وصل الفرع». غير ذلك رسالة واضحة */
+function drbOpenScan(q) {
+  call('driverScan', q).then(r => {
+    if (r.state === 'mine') {
+      const x = r.task; drbLoad(true);
+      const last = store.get('drbLastTo', null), warn = last && last.to && last.to !== x.destination && Date.now() - last.at < 2 * 36e5;
+      if (!x.picked) {
+        const m = openModal({ title: '<span class="mono">' + esc(x.code) + '</span>', icon: 'truck', size: 'sm',
+          body: '<div class="sc-hit"><div class="drb-bigcode mono">' + esc(x.code) + '</div><div class="drb-dest">' + icon('pin') + esc(x.destination) + '</div><div>' + esc(t('drv_to')) + ' <b>' + esc(x.nurse || '—') + '</b></div></div><p class="hint">' + esc(t('sc_pick_q')) + '</p>',
+          foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-tone btn-lg" style="--tone:var(--t-indigo)" id="scPick">' + icon('truck') + esc(t('drb_pick')) + '</button>' });
+        $('#scPick', m.el).addEventListener('click', e => { const b = e.currentTarget; busy(b, true);
+          call('driverPickup', { key: x.key, clientKey: uid() }).then(() => { closeModal(m); toast(t('drb_pick_done'), 'success', 4000); drbLoad(); }).catch(er => { busy(b, false); toast(errMsg(er), 'error'); }); });
+        return;
+      }
+      const go2 = () => { DRB.data = DRB.data || { tasks: [] }; if (!DRB.data.tasks.some(k => k.key === x.key)) DRB.data.tasks.push(Object.assign({ picked: true }, x)); ACT.drbArrive({ dataset: { k: x.key } }); };
+      if (warn) confirmDialog(t('sc_wrong_branch', { a: x.destination, b: last.to, c: x.code }), { danger: true, ok: t('sc_yes_here') }).then(ok => { if (ok) go2(); });
+      else go2();
+      return;
+    }
+    const msg = r.state === 'delivered' ? t('sc_delivered') : r.state === 'other' ? t('sc_other', { d: r.driver || '—', c: r.code || '' }) : r.state === 'choose' ? '' : t('sc_notfound');
+    if (r.state === 'choose' && r.list && r.list.length) {
+      const m = openModal({ title: esc(t('sc_choose')), icon: 'package', size: 'sm',
+        body: '<div class="list">' + r.list.map(x => '<button type="button" class="btn sc-opt" data-k="' + esc(x.key) + '"><b class="mono">' + esc(x.code) + '</b> · ' + esc(x.destination) + ' · ' + esc(x.nurse || '') + '</button>').join('') + '</div>',
+        foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button>' });
+      $$('.sc-opt', m.el).forEach(b => b.addEventListener('click', () => { closeModal(m); drbOpenScan({ ship: b.dataset.k.replace('#', '_') }); }));
+      return;
+    }
+    openModal({ title: esc(t('sc_title_bad')), icon: 'alert', size: 'sm', body: '<div class="alert danger"><span class="alert-ic">' + icon('alert') + '</span><span><b>' + esc(msg || t('sc_notfound')) + '</b></span></div>',
+      foot: '<span class="spacer"></span><button class="btn btn-primary" data-close>' + esc(t('close')) + '</button>' });
+  }).catch(e => toast(errMsg(e), 'error'));
 }
 ACT.drbPick = el => {
   busy(el, true);
@@ -4118,12 +4205,13 @@ ACT.drbArrive = el => {
     const f = e.target.files && e.target.files[0]; if (!f) return;
     fileToJpeg(f).then(u => { st.photo = u; $('#drbPh', m.el).querySelectorAll('.lab-photo').forEach(z => z.remove()); $('#drbPh', m.el).insertAdjacentHTML('afterbegin', '<div class="lab-photo"><img src="' + u + '" alt=""></div>'); $('#drbPhW', m.el).classList.remove('as-need'); }).catch(er => toast(errMsg(er), 'error'));
   });
+  $('#drbTo', m.el).addEventListener('change', e => { const bad = e.target.value !== x.destination; e.target.classList.toggle('bad', bad); if (bad) toast(t('sc_dest_diff', { a: x.destination }), 'warning', 6000); });
   $('#drbOk', m.el).addEventListener('click', e => {
     if (!st.photo) return asFormFail(m, t('drb_photo_req_msg'), '#drbPhW');
     const btn = e.currentTarget, to = $('#drbTo', m.el).value; busy(btn, true);
     const send = n => call('driverDeliver', { key: x.key, to: to, photo: st.photo, spot: $('#drbSpot', m.el).value.trim(), clientKey: st.key })
       .catch(er => { if (n < 3 && ['ERR_NETWORK', 'ERR_BAD_RESPONSE', 'ERR_BUSY', 'ERR_TIMEOUT'].indexOf(errCode(er)) !== -1) return new Promise(r => setTimeout(r, 1500 * (n + 1))).then(() => send(n + 1)); throw er; });
-    send(0).then(() => { busy(btn, false); closeModal(m); toast(t('drb_arrived_done', { to: to }), 'success', 5000); drbLoad(); })
+    send(0).then(() => { busy(btn, false); closeModal(m); store.set('drbLastTo', { to: to, at: Date.now() }); toast(t('drb_arrived_done', { to: to }), 'success', 5000); drbLoad(); })
       .catch(er => { busy(btn, false); asFormFail(m, errMsg(er)); });
   });
 };
@@ -9951,6 +10039,47 @@ function printStickers(list) {
       '<div class="sticker">' + (x.src ? '<img src="' + x.src + '" alt="">' : '<div class="qr-fallback mono" dir="ltr">' + esc(boxLink(x.b)) + '</div>') +
       '<div class="st-id mono">' + esc(x.b.id) + '</div><div class="st-owner">' + esc(x.b.owner + (x.b.branch ? ' · ' + x.b.branch : '')) + '</div><div class="st-hint">' + esc(t('bx_scan')) + '</div></div>').join('') + '</div>'));
 }
+/* ---------- ملصق لكل طلب (شحنة): رقم كبير + الفرع + الممرضة + QR — يُطبع على ورقة A4 (8 ملصقات) ويُقص على الخط ---------- */
+const shipLink = x => boxBase() + '?ship=' + encodeURIComponent(x.request + '_' + x.batch);
+function printShipLabels(list) {
+  if (!list || !list.length) { toast(t('sl_none'), 'warning'); return; }
+  loadQr().then(() => list.map(x => ({ x: x, src: qrDataUrl(shipLink(x)) })), () => { toast(t('bx_qr_offline'), 'warning', 6000); return list.map(x => ({ x: x, src: '' })); })
+    .then(items => printReport('<div class="slabels">' + items.map(o => { const x = o.x;
+      return '<div class="slabel' + (x.emergency ? ' urgent' : '') + '"><div class="sl-top"><div class="sl-code mono">' + esc(x.code) + '</div><div class="sl-branch">' + esc(x.destination || '—') + '</div></div>' +
+        '<div class="sl-mid">' + (o.src ? '<img src="' + o.src + '" alt="">' : '<div class="qr-fallback mono" dir="ltr">' + esc(shipLink(x)) + '</div>') +
+        '<div class="sl-info"><div class="sl-to">' + esc(t('drv_to')) + ' <b>' + esc(x.nurse || '—') + '</b></div>' + (x.clinic ? '<div>' + esc(x.clinic) + '</div>' : '') +
+        '<div class="mono sl-req" dir="ltr">' + esc(x.request) + (x.batch > 1 ? ' · #' + x.batch : '') + '</div>' + (x.emergency ? '<div class="sl-urg">' + esc(t('type_emergency')) + '</div>' : '') +
+        (x.driver ? '<div class="sl-drv">' + icon('truck', 'i-sm') + ' ' + esc(x.driver) + '</div>' : '') + '</div></div>' +
+        '<div class="sl-hint">' + esc(t('sl_scan')) + '</div></div>'; }).join('') + '</div>'));
+}
+/* كشف السواق: ورقة واحدة بكل طلباته مرتبة حسب الفرع ومربع ✓ وتوقيع المستلم */
+function printShipManifest(driver, list) {
+  if (!list || !list.length) { toast(t('sl_none'), 'warning'); return; }
+  const by = {};
+  list.forEach(x => { (by[x.destination || '—'] = by[x.destination || '—'] || []).push(x); });
+  printReport('<div class="manifest"><h2>' + esc(t('sm_title')) + '</h2><div class="sm-meta"><b>' + esc(t('sm_driver')) + ':</b> ' + esc(driver || t('rs_any')) + ' · <b>' + esc(t('date')) + ':</b> ' + esc(fmtDateTime(new Date())) + ' · <b>' + esc(t('sm_count', { n: list.length })) + '</b></div>' +
+    Object.keys(by).map(b => '<h3>' + icon('pin', 'i-sm') + ' ' + esc(b) + ' <span>(' + by[b].length + ')</span></h3><table class="table"><thead><tr><th style="width:1%">✓</th><th>' + esc(t('sm_code')) + '</th><th>' + esc(t('drv_to')) + '</th><th>' + esc(t('clinic')) + '</th><th>#</th><th>' + esc(t('sm_sign')) + '</th></tr></thead><tbody>' +
+      by[b].map(x => '<tr><td><span class="sm-box"></span></td><td class="sm-code mono">' + esc(x.code) + (x.emergency ? ' ⚡' : '') + '</td><td>' + esc(x.nurse || '—') + '</td><td>' + esc(x.clinic || '') + '</td><td class="mono" dir="ltr">' + esc(x.request) + '</td><td class="sm-sig"></td></tr>').join('') + '</tbody></table>').join('') +
+    '<p class="hint">' + esc(t('sm_note')) + '</p></div>');
+}
+const shipLabelsFor = q => call('getShipLabels', q).then(d => d.list);
+ACT.slReq = el => shipLabelsFor({ request: el.dataset.id, batch: Number(el.dataset.b) || 0 }).then(printShipLabels).catch(e => toast(errMsg(e), 'error'));
+ACT.slBox = el => shipLabelsFor({ box: el.dataset.id }).then(printShipLabels).catch(e => toast(errMsg(e), 'error'));
+ACT.slManifest = () => {
+  call('getShipLabels', {}).then(d => {
+    const drivers = Array.from(new Set(d.list.map(x => x.driver))).sort((a, b) => (a ? 0 : 1) - (b ? 0 : 1) || a.localeCompare(b));
+    const m = openModal({ title: esc(t('sm_title')), icon: 'file', size: 'sm',
+      body: d.list.length ? '<div class="field"><label for="smDrv">' + esc(t('sm_driver')) + '</label><select class="select" id="smDrv">' + drivers.map(n => '<option value="' + esc(n) + '">' + esc((n || t('rs_any')) + ' (' + d.list.filter(x => x.driver === n).length + ')') + '</option>').join('') + '</select></div>' +
+        '<label class="nt-ck"><input type="checkbox" class="check" id="smLbl" checked> ' + esc(t('sm_with_labels')) + '</label>' : emptyState('truck', t('sl_none')),
+      foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button>' + (d.list.length ? '<button class="btn btn-primary" id="smGo">' + icon('file', 'i-sm') + esc(t('sm_print')) + '</button>' : '') });
+    const go = $('#smGo', m.el); if (!go) return;
+    go.addEventListener('click', () => {
+      const n = $('#smDrv', m.el).value, list = d.list.filter(x => x.driver === n), lbl = $('#smLbl', m.el).checked;
+      closeModal(m); printShipManifest(n, list);
+      if (lbl) setTimeout(() => printShipLabels(list), 900);
+    });
+  }).catch(e => toast(errMsg(e), 'error'));
+};
 ACT.bxSticker = el => printStickers((BX.data.boxes || []).filter(b => b.id === el.dataset.id));
 ACT.bxPrintAll = () => printStickers((BX.data && BX.data.boxes) || []);
 
@@ -11235,6 +11364,7 @@ bxCard = function(b) {
       (hist.length ? '<div class="sh-hist">' + hist.map(h => '<div class="hint">' + icon('refresh', 'i-sm') + ' ' + esc(t('rs_line', { from: h.from || t('rs_any'), to: h.to || t('rs_any'), by: h.by, d: fmtStamp(h.at), r: h.reason })) + '</div>').join('') + '</div>' : '') + '</div>';
   }).join('') + '</div>' : '';
   html = html.replace('</div><div class="req-side">', line + ships + '</div><div class="req-side">');
+  if (!bxRO() && loads.length) html = html.replace('<div class="req-actions">', '<div class="req-actions"><button class="btn btn-soft btn-sm" data-act="slBox" data-id="' + esc(b.id) + '">' + icon('file', 'i-sm') + esc(t('sl_box', { n: loads.length })) + '</button>');
   if (!bxRO() && !b.pickedBy && !(b.loads || []).some(l => (l.history || []).length)) html = html.replace('<div class="req-actions">', '<div class="req-actions"><button class="btn btn-primary btn-sm" data-act="bxAssign" data-id="' + esc(b.id) + '">' + icon('user', 'i-sm') +
     esc(b.driver ? mtkText('تغيير السواق', 'Change driver') : mtkText('توزيع على سواق', 'Assign driver')) + '</button>');
   return html;
@@ -11243,6 +11373,7 @@ const pkBoxRender = bxRender;
 bxRender = function() {
   pkBoxRender();
   const host = $('#bxDriver');
+  if (host && !bxRO() && !$('#bxManifest', host)) host.insertAdjacentHTML('beforeend', '<button class="btn btn-sm btn-primary" id="bxManifest" data-act="slManifest">' + icon('file', 'i-sm') + esc(t('sm_btn')) + '</button>');
   if (host && !bxRO() && !$('#bxDrivers', host)) host.insertAdjacentHTML('beforeend', '<button class="btn btn-sm" id="bxDrivers" data-act="bxDrivers">' + icon('user', 'i-sm') + esc(mtkText('السواقين', 'Drivers')) + ' (' + ((BX.data && BX.data.drivers) || []).length + ')</button>');
 };
 const pkErr = (m, er) => { const x = $('.field-error', m.el); x.querySelector('span').textContent = errMsg(er); x.classList.remove('hidden'); };
@@ -11309,6 +11440,7 @@ function transitLine(r) {
   if (!r.transit || !r.transit.length || S.user.screen !== 'procurement') return '';
   return r.transit.map(x => '<div class="ship-track rs-line">' + icon('truck', 'i-sm') + '<span>' + (x.batch > 1 ? esc(t('drb_ship', { n: x.batch })) + ' · ' : '') +
     (x.driver ? esc(t(x.picked ? 'rs_with' : 'rs_assigned', { d: x.driver })) : esc(t('rs_unassigned'))) + '</span>' +
+    '<button class="btn btn-ghost btn-sm" data-act="slReq" data-id="' + esc(r.id) + '" data-b="' + x.batch + '">' + icon('file', 'i-sm') + esc(t('sl_btn')) + '</button>' +
     '<button class="btn btn-soft btn-sm" data-act="reqReassign" data-id="' + esc(r.id) + '" data-k="' + esc(x.key) + '">' + icon('refresh', 'i-sm') + esc(t('rs_change')) + '</button></div>').join('');
 }
 ACT.bxDrivers = () => {
@@ -11541,6 +11673,27 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { sl_btn: 'الملصق', sl_print_one: 'اطبع ملصق الطلب', sl_box: 'ملصقات الطلبات ({n})', sl_none: 'لا توجد طلبات جاهزة للتوصيل', sl_scan: 'السواق: امسح الملصق من صفحة «النقل» — يفتح الطلب مباشرة',
+  sm_btn: 'كشف السواق', sm_title: 'كشف توصيل السواق', sm_driver: 'السواق', sm_count: '{n} طلب', sm_code: 'الرقم', sm_sign: 'توقيع المستلم', sm_with_labels: 'اطبع ملصقات طلباته بعده',
+  sm_print: 'طباعة', sm_note: 'طابِق رقم كل كيس مع الكشف قبل الخروج، وفي الفرع امسح الملصق وصوّر مكان التسليم.',
+  sc_btn: 'امسح الملصق', sc_code_ph: 'أو اكتب الرقم (مثل 001)', sc_open: 'افتح', sc_count: 'سلّمت اليوم {a} من {b}', sc_aim: 'وجّه الكاميرا على الملصق (المربع الأسود)', sc_photo: 'الكاميرا ما اشتغلت؟ صوّر الملصق',
+  sc_bad: 'هذا مو ملصق طلب — جرّب مرة ثانية', sc_nocam: 'ما قدرنا نفتح الكاميرا — صوّر الملصق بالزر تحت أو اكتب الرقم', sc_pick_q: 'هذا الطلب مسند لك — اضغط «استلمت» إذا أخذته من التموين',
+  sc_wrong_branch: '⚠️ انتبه: الطلب {c} لفرع {a}، وأنت سلّمت قبل شوي في {b}. متأكد إنك في فرع {a}؟', sc_yes_here: 'نعم أنا في الفرع الصحيح',
+  sc_delivered: 'هذا الطلب تم تسليمه من قبل ✓', sc_other: 'هذا الطلب ({c}) مو لك — مسند للسواق {d}. رجّعه للتموين أو كلّمهم.', sc_notfound: 'ما لقينا طلب بهذا الرقم — تأكد من الرقم أو كلّم التموين',
+  sc_choose: 'أي طلب؟', sc_title_bad: 'انتبه', sc_dest_diff: 'هذا الطلب لفرع {a} — تأكد قبل التسليم' });
+Object.assign(I18N.en, { sl_btn: 'Label', sl_print_one: 'Print the request label', sl_box: 'Request labels ({n})', sl_none: 'No requests ready for delivery', sl_scan: 'Driver: scan this label on the «Transport» page — it opens the request',
+  sm_btn: 'Driver sheet', sm_title: 'Driver delivery sheet', sm_driver: 'Driver', sm_count: '{n} request(s)', sm_code: 'No.', sm_sign: 'Received by (signature)', sm_with_labels: 'Print his request labels after it',
+  sm_print: 'Print', sm_note: 'Match each bag number with this sheet before leaving; at the branch scan the label and photograph the spot.',
+  sc_btn: 'Scan label', sc_code_ph: 'or type the number (e.g. 001)', sc_open: 'Open', sc_count: 'Delivered today {a} of {b}', sc_aim: 'Point the camera at the label (the black square)', sc_photo: 'Camera not working? Photograph the label',
+  sc_bad: 'That is not a request label — try again', sc_nocam: 'Could not open the camera — photograph the label with the button below or type the number', sc_pick_q: 'This request is assigned to you — tap «Picked up» if you took it from procurement',
+  sc_wrong_branch: '⚠️ Careful: request {c} goes to {a}, and you just delivered at {b}. Are you at {a}?', sc_yes_here: 'Yes, I am at the right branch',
+  sc_delivered: 'This request was already delivered ✓', sc_other: 'This request ({c}) is not yours — it is assigned to {d}. Return it to procurement or call them.', sc_notfound: 'No request with that number — check it or call procurement',
+  sc_choose: 'Which request?', sc_title_bad: 'Careful', sc_dest_diff: 'This request goes to {a} — check before delivering' });
+Object.assign(I18N.bn, { sc_btn: 'লেবেল স্ক্যান করুন', sc_code_ph: 'অথবা নম্বর লিখুন (যেমন 001)', sc_open: 'খুলুন', sc_count: 'আজ দিয়েছেন {a} / {b}', sc_aim: 'ক্যামেরা লেবেলের দিকে ধরুন (কালো বর্গ)', sc_photo: 'ক্যামেরা কাজ করছে না? লেবেলের ছবি তুলুন',
+  sc_bad: 'এটি অর্ডারের লেবেল নয় — আবার চেষ্টা করুন', sc_nocam: 'ক্যামেরা খোলা যায়নি — নিচের বোতামে লেবেলের ছবি তুলুন বা নম্বর লিখুন', sc_pick_q: 'এই অর্ডার আপনার — প্রকিউরমেন্ট থেকে নিলে «নিয়েছি» চাপুন',
+  sc_wrong_branch: '⚠️ সাবধান: অর্ডার {c} যাবে {a}-এ, আর আপনি এইমাত্র {b}-এ দিয়েছেন। আপনি কি {a}-এ আছেন?', sc_yes_here: 'হ্যাঁ, আমি সঠিক শাখায়',
+  sc_delivered: 'এই অর্ডার আগেই দেওয়া হয়েছে ✓', sc_other: 'এই অর্ডার ({c}) আপনার নয় — {d}-কে দেওয়া। প্রকিউরমেন্টে ফেরত দিন বা ফোন করুন।', sc_notfound: 'এই নম্বরে কোনো অর্ডার নেই — নম্বর দেখুন বা প্রকিউরমেন্টে ফোন করুন',
+  sc_choose: 'কোন অর্ডার?', sc_title_bad: 'সাবধান', sc_dest_diff: 'এই অর্ডার যাবে {a}-এ — দেওয়ার আগে দেখুন' });
 Object.assign(I18N.ar, { rs_change: 'تغيير السواق', rs_with: 'مع السواق {d} (استلمها)', rs_assigned: 'مسندة إلى {d} — لم يستلمها بعد', rs_unassigned: 'بانتظار أي سواق' });
 Object.assign(I18N.en, { rs_change: 'Change driver', rs_with: 'With driver {d} (picked up)', rs_assigned: 'Assigned to {d} — not picked up yet', rs_unassigned: 'Waiting for any driver' });
 Object.assign(I18N.ar, { rs_btn: 'إعادة إسناد', rs_title: 'إعادة إسناد التوصيل', rs_now: 'الحالي: {d}', rs_any: 'أي سواق', rs_picked: 'استلمها', rs_to: 'يُسند إلى', rs_pick: '— اختر السواق —',
@@ -12107,6 +12260,7 @@ function showBackupBar() {
   getUrlParams().then(p => {
     // روابط السواق القديمة (QR البوكس / رابط المهام) أُلغيت: السواق يدخل بحسابه — بعد الدخول يفتح البوكس الممسوح
     if (p.box) S.pendingBox = String(p.box).slice(0, 20);
+    if (p.ship && /^[\w#-]{3,50}$/.test(p.ship)) S.pendingShip = String(p.ship);
     if (p.box || p.driver) S.driverLinkNote = true;
     // زر «افتح الطلب» في الإيميل: يفتح تفاصيل الطلب بعد الدخول
     if (p.req && /^[\w-]{3,40}$/.test(p.req)) S.pendingReq = p.req;

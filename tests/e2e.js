@@ -701,6 +701,11 @@ function log(msg) { console.log('  ✔ ' + msg); }
   await page.waitForFunction(() => (document.querySelector('#bxList') || {}).textContent.includes('موزّعة على أبو فهد'));
   expect(await page.evaluate(() => BX.data.drivers.join()) === 'أبو فهد', 'procurement assigned the box to a driver; the name joins the drivers list');
   expect(await page.locator('#bxList [data-act="shReassign"]').count() === 2, 'each request in the box has its own «Reassign» (one request only, not the whole box)');
+  await page.click('#bxList [data-act="slBox"]');
+  await page.waitForFunction(() => document.querySelectorAll('#printArea .slabel').length === 2);
+  expect((await page.textContent('#printArea .slabel .sl-branch')).includes(bx.destination) && !!(await page.textContent('#printArea .slabel .sl-code')).trim(), 'request labels print: big number + branch + QR, one per request');
+  await shot(page, 'ship-labels');
+  await page.evaluate(() => { document.body.classList.remove('printing'); document.getElementById('printArea').innerHTML = ''; });
   // حساب السواق: يدخل ويرى الشحنة ووجهتها ولمن تُسلَّم ← «استلمت من التموين» ← «وصل الفرع» بصورة إلزامية
   await page.evaluate(async () => { const tk = (await __api(null, 'login', ['المدير', '1234'])).token; await __api(tk, 'createUser', [{ name: 'أبو فهد', password: '8080', role: 'نقل' }]); });
   expect(await page.evaluate(() => call('boxDeliver', { box: 'BOX-001', k: 'x' }).then(() => 'ok', e => String(e.message))) === 'ERR_DRIVER_LOGIN', 'old driver link pages are off');
@@ -711,7 +716,15 @@ function log(msg) { console.log('  ✔ ' + msg); }
   expect((await page.textContent('.drb-card .drb-dest')).includes(bx.destination) && (await page.textContent('.drb-card')).includes('التسليم إلى:'), 'driver sees the destination branch and the nurse to hand it to');
   expect(!/PROPHY|DENTAL|ر\.س/.test(await page.textContent('#drbList')), 'no items or prices on the driver page');
   expect(await page.locator('.drb-card').count() === 2 && !(await page.textContent('#drbList')).includes('BOX-'), 'driver sees each shipment of the request (not the box)');
-  for (let i = 0; i < 2; i++) { await page.click('.drb-card [data-act="drbPick"] >> nth=0'); await page.waitForFunction(n => document.querySelectorAll('.drb-card.on').length === n, i + 1); }
+  expect(await page.isVisible('[data-act="drbScan"]') && (await page.textContent('#drbCount')).includes('0'), 'big «Scan label» button and the delivered-today counter on top');
+  // الرقم الكبير (أو مسح الملصق) يفتح هذا الطلب بالذات ← «استلمت»
+  { const code = await page.evaluate(() => DRB.data.tasks[0].code);
+    await page.fill('#drbCode', code); await page.click('#drbCodeF button[type="submit"]');
+    await page.waitForSelector('.modal #scPick');
+    expect((await page.textContent('.modal .sc-hit')).includes(code), 'scan/number opens exactly that request with its big number');
+    await page.click('.modal #scPick');
+    await page.waitForFunction(() => document.querySelectorAll('.drb-card.on').length === 1); }
+  await page.click('.drb-card:not(.on) [data-act="drbPick"] >> nth=0'); await page.waitForFunction(() => document.querySelectorAll('.drb-card.on').length === 2);
   expect(await page.evaluate(() => __gas.dump('BoxMoves').filter(r => r[5] === 'استلام السواق').length) === 2, 'pickup logged for both shipments');
   for (let i = 0; i < 2; i++) {
     await page.click('.drb-card.on [data-act="drbArrive"] >> nth=0');

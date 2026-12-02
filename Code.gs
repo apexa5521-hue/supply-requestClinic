@@ -852,6 +852,8 @@ const API_ = {
   driverPickup:              { screens: ['driver'], fn: driverPickup_ },
   driverDeliver:             { screens: ['driver'], fn: driverDeliver_ },
   reassignShipDriver:        { screens: ['procurement'], fn: reassignShipDriver_ },
+  driverScan:                { screens: ['driver'], fn: driverScan_ },
+  getShipLabels:             { screens: ['procurement'], fn: getShipLabels_ },
   saveDrivers:               { screens: ['procurement'], fn: saveDrivers_ },
   addBox:                    { screens: ['procurement'], fn: addBox_ },
   backfillBoxes:             { screens: ['procurement'], fn: backfillBoxes_ },
@@ -1666,6 +1668,14 @@ function shipAssignIndex_() {
   });
   return (MEMO_.sasg = out);
 }
+/** رقم قصير كبير للملصق: آخر جزء من رقم الطلب (001) + رقم الشحنة إن وُجدت أكثر من واحدة (001/2) */
+function shipCode_(request, batch) { const p = str_(request).split('-'); return p[p.length - 1] + (Number(batch) > 1 ? '/' + Number(batch) : ''); }
+/** مفتاح الشحنة من الملصق: «REQ-…-001_2» أو «REQ-…-001#2» أو رقم الطلب وحده (الشحنة 1) */
+function shipKeyOf_(v) {
+  v = str_(v).replace(/\s+/g, '');
+  const m = /^(.+?)[_#](\d+)$/.exec(v);
+  return m ? m[1] + '#' + Number(m[2]) : v ? v + '#1' : '';
+}
 function shipTasks_() {
   const dl = deliveriesIndex_(), pk = pickupsIndex_(), ai = shipAssignIndex_(), asg = {};
   Object.keys(ai).forEach(function (k) { if (ai[k].history.length) asg[k] = ai[k].driver; });
@@ -1682,7 +1692,7 @@ function shipTasks_() {
       seen[key] = true;
       const p = pk[key];
       out.push({ key: key, request: id, batch: batch, box: b.id, owner: b.owner, destination: b.destination || reqBranch_(r) || b.branch, clinic: str_(r.Clinic), nurse: str_(r.Nurse),
-        type: str_(r.Type), assigned: key in asg ? asg[key] : b.driver || '', pickedBy: p ? p.by : '', pickedAt: p ? p.at : '', loadedAt: b.loadedAt,
+        type: str_(r.Type), assigned: key in asg ? asg[key] : b.driver || '', pickedBy: p ? p.by : '', pickedAt: p ? p.at : '', loadedAt: b.loadedAt, code: shipCode_(id, batch),
         history: ai[key] ? ai[key].history : [] });
     });
   });
@@ -1691,13 +1701,37 @@ function shipTasks_() {
 function getDriverBoard_(user) {
   const me = user.name;
   const list = shipTasks_().filter(function (x) { return x.pickedBy ? x.pickedBy === me : (!x.assigned || x.assigned === me); }).map(function (x) {
-    return { key: x.key, request: x.request, batch: x.batch, destination: x.destination, clinic: x.clinic, nurse: x.nurse, emergency: isEmergencyType_(x.type), assigned: x.assigned, picked: !!x.pickedBy, pickedAt: x.pickedAt, loadedAt: x.loadedAt };
+    return { key: x.key, code: x.code, request: x.request, batch: x.batch, destination: x.destination, clinic: x.clinic, nurse: x.nurse, emergency: isEmergencyType_(x.type), assigned: x.assigned, picked: !!x.pickedBy, pickedAt: x.pickedAt, loadedAt: x.loadedAt };
   }).sort(function (a, b) { return (b.picked - a.picked) || (b.emergency - a.emergency) || ((b.assigned === me) - (a.assigned === me)) || toMs_(a.loadedAt) - toMs_(b.loadedAt); });
   const since = Date.now() - 7 * 864e5;
   const done = read_('BoxMoves').rows.filter(function (m) { return str_(m.By) === me && str_(m.Action) === 'تسليم' && str_(m.RequestID) && toMs_(m.Timestamp) > since; })
-    .map(function (m) { return { at: m.Timestamp, to: str_(m.To), request: str_(m.RequestID), batch: str_(m.Batch), photo: str_(m.Photo), spot: str_(m.Spot) }; })
+    .map(function (m) { return { at: m.Timestamp, to: str_(m.To), request: str_(m.RequestID), batch: str_(m.Batch), code: shipCode_(m.RequestID, m.Batch), photo: str_(m.Photo), spot: str_(m.Spot) }; })
     .sort(function (a, b) { return toMs_(b.at) - toMs_(a.at); }).slice(0, 40);
-  return { name: me, tasks: list, done: done, places: getBranches_() };
+  const today = riyadh_(Date.now());
+  return { name: me, tasks: list, done: done, doneToday: done.filter(function (x) { return riyadh_(toMs_(x.at)) === today; }).length, places: getBranches_() };
+}
+/**
+ * مسح ملصق الطلب (أو كتابة رقمه القصير) من صفحة السواق: يرجع الطلب لو هو له،
+ * وإلا السبب بوضوح: سُلِّم، أو مسند لسواق ثاني، أو غير موجود. الرقم القصير قد يطابق أكثر من طلب ← قائمة يختار منها.
+ */
+function driverScan_(user, p) {
+  p = p || {};
+  const me = user.name, all = shipTasks_();
+  const mine = function (x) { return x.pickedBy ? x.pickedBy === me : (!x.assigned || x.assigned === me); };
+  const brief = function (x) { return { key: x.key, code: x.code, request: x.request, batch: x.batch, destination: x.destination, nurse: x.nurse, clinic: x.clinic, picked: !!x.pickedBy, emergency: isEmergencyType_(x.type) }; };
+  let hits;
+  if (str_(p.ship)) { const k = shipKeyOf_(p.ship); hits = all.filter(function (x) { return x.key === k; }); if (!hits.length && deliveriesIndex_()[k]) return { state: 'delivered', request: k.split('#')[0] }; }
+  else {
+    const c = str_(p.code).replace(/\s+/g, '').replace(/^0+(?=\d)/, '');
+    if (!c) throw new Error('ERR_REQUIRED');
+    hits = all.filter(function (x) { return x.code.replace(/^0+(?=\d)/, '') === c; });
+    const own = hits.filter(mine); if (own.length) hits = own;
+  }
+  if (!hits.length) return { state: 'notfound' };
+  if (hits.length > 1) return { state: 'choose', list: hits.filter(mine).map(brief) };
+  const x = hits[0];
+  if (!mine(x)) return { state: 'other', driver: x.pickedBy || x.assigned, request: x.request, code: x.code };
+  return { state: 'mine', task: brief(x) };
 }
 function driverTask_(key) {
   const x = shipTasks_().filter(function (t) { return t.key === key; })[0];
@@ -1851,6 +1885,25 @@ function assignBoxDriver_(user, boxId, name) {
   });
   return true;
 }
+/** بيانات ملصقات الطلبات / كشف السواق للتموين: { request } أو { box } أو { driver } أو { keys } */
+function getShipLabels_(user, p) {
+  p = p || {};
+  const reqs = {};
+  read_('Requests').rows.forEach(function (r) { reqs[str_(r.RequestID)] = r; });
+  const list = shipTasks_().filter(function (x) {
+    if (str_(p.request)) return x.request === str_(p.request) && (!p.batch || x.batch === Number(p.batch));
+    if (str_(p.box)) return x.box === str_(p.box);
+    if (p.driver !== undefined && p.driver !== null) return (x.pickedBy || x.assigned) === str_(p.driver);
+    if (Array.isArray(p.keys)) return p.keys.indexOf(x.key) !== -1;
+    return true;
+  }).map(function (x) {
+    const r = reqs[x.request] || {};
+    return { key: x.key, code: x.code, request: x.request, batch: x.batch, destination: x.destination, nurse: x.nurse, clinic: x.clinic, box: x.box,
+      driver: x.pickedBy || x.assigned || '', picked: !!x.pickedBy, emergency: isEmergencyType_(x.type), doctor: str_(r.Doctor), loadedAt: x.loadedAt };
+  }).sort(function (a, b) { return a.destination.localeCompare(b.destination) || (b.emergency - a.emergency) || a.request.localeCompare(b.request); });
+  return { list: list, drivers: driverNames_() };
+}
+
 /**
  * التموين يعيد إسناد طلب (شحنة) لسواق آخر — السبب إلزامي، ويُسجَّل: كان لفلان ← صار لفلان.
  * لو كان السواق الأول استلمها، الجديد يستلمها من جديد (والأول تختفي من صفحته).

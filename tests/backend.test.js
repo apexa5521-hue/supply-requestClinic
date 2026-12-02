@@ -4910,6 +4910,44 @@ test('procurement reassigns a request to another driver with a reason: logged wa
   throwsCode(() => api(p, 'reassignShipDriver', { key, driver: 'Nur', reason: 'متأخر' }), 'ERR_BOX_DELIVERED');
 });
 
+test('request labels and scanning: short code + QR key, the driver opens exactly that request; other driver / delivered / unknown get a clear answer', () => {
+  const { api, login } = boot();
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const reem = login('ريم', '2222'), p = login('علي', '3333'), adm = login('المدير', '1234');
+  api(adm, 'createUser', { name: 'Nur', password: '7070', role: 'نقل' });
+  api(adm, 'createUser', { name: 'D.Khalid', password: '7171', role: 'نقل' });
+  const nur = login('Nur', '7070'), dk = login('D.Khalid', '7171');
+  const a = api(reem, 'createRequest', { doctor: 'د. سعد', type: 'طارئ', items: [{ name: 'PROPHY PASTE', qty: 2 }] }).id;
+  const b = api(reem, 'createRequest', { doctor: 'د. سعد', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 1 }, { name: 'DENTAL FLOSS', qty: 1 }] }).id;
+  api(p, 'bulkUpdateStatus', [a, b], 'قيد التجهيز');
+  api(p, 'dispatchItems', a, ['PROPHY PASTE'], { owner: 'د. سعد', branch: 'جدة', driver: 'Nur' });
+  api(p, 'dispatchItems', b, ['PROPHY PASTE'], { owner: 'د. سعد', branch: 'جدة', driver: 'D.Khalid' });
+  const code = a.split('-').pop();
+  // التموين: بيانات الملصق وكشف السواق
+  const lab = api(p, 'getShipLabels', { request: a }).list;
+  assert.deepEqual([lab.length, lab[0].code, lab[0].destination, lab[0].driver, lab[0].emergency], [1, code, 'جدة', 'Nur', true]);
+  assert.deepEqual(api(p, 'getShipLabels', { driver: 'Nur' }).list.map(x => x.request), [a], 'driver sheet lists only his requests');
+  throwsCode(() => api(nur, 'getShipLabels', {}), 'ERR_FORBIDDEN');
+  // السواق يمسح ملصقه ← طلبه مباشرة
+  let r = api(nur, 'driverScan', { ship: a + '_1' });
+  assert.deepEqual([r.state, r.task.key, r.task.code, r.task.picked], ['mine', a + '#1', code, false]);
+  assert.equal(api(nur, 'driverScan', { code: code }).state, 'mine', 'typing the big number works too');
+  // ملصق طلب سواق ثاني
+  r = api(nur, 'driverScan', { ship: b + '_1' });
+  assert.deepEqual([r.state, r.driver], ['other', 'D.Khalid'], 'scanning another driver\'s request says whose it is');
+  assert.equal(api(nur, 'driverScan', { ship: 'REQ-000000-999_1' }).state, 'notfound');
+  api(nur, 'driverPickup', { key: a + '#1' });
+  assert.equal(api(nur, 'driverScan', { ship: a + '_1' }).task.picked, true, 'second scan opens the delivery step');
+  api(nur, 'driverDeliver', { key: a + '#1', to: 'جدة', photo: PNG });
+  assert.equal(api(nur, 'driverScan', { ship: a + '_1' }).state, 'delivered', 'scanning a delivered label says it was delivered');
+  const board = api(nur, 'getDriverBoard');
+  assert.deepEqual([board.doneToday, board.done[0].code], [1, code], 'counter: delivered today');
+  // تغيير السواق لا يحتاج ملصق جديد: نفس الملصق يفتح عند الجديد
+  api(p, 'reassignShipDriver', { key: b + '#1', driver: 'Nur', reason: 'خالد مشغول' });
+  assert.equal(api(nur, 'driverScan', { ship: b + '_1' }).state, 'mine', 'same label, new driver');
+  assert.equal(api(dk, 'driverScan', { ship: b + '_1' }).state, 'other');
+});
+
 test('transport is per request, not per box: a box holding several requests shows the driver only the request sent to him', () => {
   const { api, login, gas } = boot();
   const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
