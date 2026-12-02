@@ -853,6 +853,7 @@ const API_ = {
   driverDeliver:             { screens: ['driver'], fn: driverDeliver_ },
   reassignShipDriver:        { screens: ['procurement'], fn: reassignShipDriver_ },
   driverScan:                { screens: ['driver'], fn: driverScan_ },
+  getDoctorTypes:            { screens: ['procurement'], perm: 'finance', fn: getDoctorTypes_ },
   getShipLabels:             { screens: ['procurement'], fn: getShipLabels_ },
   saveDrivers:               { screens: ['procurement'], fn: saveDrivers_ },
   addBox:                    { screens: ['procurement'], fn: addBox_ },
@@ -2903,7 +2904,7 @@ function mapRequest_(r) {
     signature: str_(r.SignatureURL), receiptUrl: str_(r.ReceiptURL),
     rejectionReason: str_(r.RejectionReason),
     cancelReason: str_(r.CancelReason), cancelledAt: r.CancelledAt, cancelledBy: str_(r.CancelledBy), duplicateOf: str_(r.DuplicateOf),
-    backdated: isBackdated_(r), exempt: isYes_(r.Exempt),
+    backdated: isBackdated_(r), exempt: isYes_(r.Exempt), orderMonth: orderMonthOf_(r.Type, r.SubmittedAt || r.Date),
     transferredFrom: str_(r.TransferredFrom), transferredAt: r.TransferredAt || '', transferredBy: str_(r.TransferredBy)
   };
 }
@@ -3030,6 +3031,12 @@ const ORDER_RULES_ = [
   ['slaSendM', 'SlaSendMonthly', 48, 1, 720, 'الشهري: الإرسال للفرع خلال (ساعة) من بدء التجهيز'],
   ['slaArrM', 'SlaArriveMonthly', 24, 1, 720, 'الشهري: الوصول للفرع خلال (ساعة) من الإرسال'],
   ['slaRcvM', 'SlaReceiveMonthly', 24, 1, 720, 'الشهري: استلام الممرضة خلال (ساعة) من الوصول'],
+  // الشهري: نافذة «الإرسال للفرع» بتاريخ ووقت (من / إلى) داخل شهر الطلب — مثلاً من 1 فبراير 00:00 إلى 1 فبراير 23:00
+  ['sendFromDay', 'MonthlySendFromDay', 1, 1, 31, 'الشهري: بداية الإرسال للفرع (يوم من شهر الطلب)'],
+  ['sendFromHour', 'MonthlySendFromHour', 0, 0, 23, 'الشهري: بداية الإرسال للفرع (الساعة)'],
+  ['sendToDay', 'MonthlySendToDay', 1, 1, 31, 'الشهري: آخر موعد للإرسال للفرع (يوم من شهر الطلب)'],
+  ['sendToHour', 'MonthlySendToHour', 23, 0, 23, 'الشهري: آخر موعد للإرسال للفرع (الساعة)'],
+  ['remindBeforePct', 'StageRemindBeforePct', 25, 0, 90, 'تنبيه المسؤول قبل موعد المرحلة: لما يبقى هذا الجزء من وقتها (%) — 0 = بدون تنبيه مسبق'],
   ['slaApprE', 'SlaApproveEmergency', 2, 1, 720, 'الطارئ: اعتماد الطبيب/مدير الفرع خلال (ساعة) من الرفع'],
   ['slaPrepE', 'SlaPrepEmergency', 2, 1, 720, 'الطارئ: بدء التجهيز خلال (ساعة) من الاعتماد'],
   ['slaSendE', 'SlaSendEmergency', 4, 1, 720, 'الطارئ: الإرسال للفرع خلال (ساعة) من بدء التجهيز'],
@@ -3091,6 +3098,14 @@ function slaTarget_(R, k, type, branch) {
   }
   return R[SLA_KEY_[k] + (type === 'طارئ' ? 'E' : 'M')];
 }
+/** نافذة الإرسال للفرع للطلب الشهري: { from, to } بالمللي ثانية داخل شهر الطلب */
+function sendWindow_(r, R) {
+  const m = r.orderMonth || orderMonthOf_(r.type, r.submittedAt || r.date); if (!m) return null;
+  const y = Number(m.slice(0, 4)), mo = Number(m.slice(5, 7)), last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const at = function (d, h, end) { d = Math.min(d, last); return new Date(m + '-' + ('0' + d).slice(-2) + 'T' + ('0' + h).slice(-2) + (end ? ':59:59' : ':00:00') + '+03:00').getTime(); };
+  const from = at(R.sendFromDay, R.sendFromHour), to = at(R.sendToDay, R.sendToHour, true);
+  return to > from ? { from: from, to: to } : { from: from, to: from + 864e5 - 1 };
+}
 function slaOf_(r, R, now) {
   const H = 36e5, sub = r.submittedAt || r.date, ms = toMs_;
   const ship = r.firstShipAt || r.sentAt;
@@ -3099,16 +3114,19 @@ function slaOf_(r, R, now) {
   const cleared = !r.needsReview ? sub : r.cleared ? (r.approvedAt || r.reviewedAt || after) : after || '';
   const live = !isOff_(r.status) && r.status !== ST.RECEIVED;
   const st = [];
-  const add = function (k, a, b) {
+  const add = function (k, a, b, dueAbs) {
     if (!ms(a)) return;
     if (!ms(b) && !live) return; // طلب منتهٍ بلا ختم لهذه المرحلة: لا يُحسب
-    const end = ms(b) || now, h = Math.max(0, (end - ms(a)) / H), target = slaTarget_(R, k, r.type, r.branch);
-    st.push({ k: k, hrs: round1_(h), target: target, done: !!ms(b), late: h > target, start: ms(a), end: ms(b) || 0 });
+    const end = ms(b) || now, h = Math.max(0, (end - ms(a)) / H);
+    // موعد ثابت (نافذة الإرسال الشهري) أو ساعات من بداية المرحلة
+    const due = dueAbs || ms(a) + slaTarget_(R, k, r.type, r.branch) * H, target = dueAbs ? round1_(Math.max(0, (dueAbs - ms(a)) / H)) : slaTarget_(R, k, r.type, r.branch);
+    st.push({ k: k, hrs: round1_(h), target: target, done: !!ms(b), late: end > due, start: ms(a), end: ms(b) || 0, due: due });
   };
+  const win = isEmergencyType_(r.type) ? null : sendWindow_(r, R);
   if (r.needsReview) add('appr', sub, cleared || (r.status === ST.REJECTED ? r.reviewedAt : ''));
   if (cleared && r.status !== ST.REJECTED) {
     add('prep', cleared, r.prepAt || ship || r.arrivedAt || r.receivedAt);
-    if (r.prepAt || ship) add('send', r.prepAt || cleared, ship);
+    if (r.prepAt || ship) add('send', r.prepAt || cleared, ship, win ? win.to : 0); // الشهري: آخر موعد في نافذة الإرسال
     // الوصول للفرع يُقاس فقط لما تمشي الشحنة في بوكس (وصل، أو محمّلة الآن)؛ غير ذلك من الإرسال للاستلام مباشرة
     const boxed = r.arrivedAt || (!r.receivedAt && boxedRequests_()[r.id]);
     if (ship && boxed) add('arr', ship, r.arrivedAt);
@@ -3139,6 +3157,26 @@ function monthlyDue_(subMs, R) {
   let due = at();
   if (due < subMs) { step(); due = at(); }
   return due;
+}
+/**
+ * «شهر الطلب» للإحصائيات والمالية: الطلب الشهري يُرفع مسبقاً في النافذة (مثلاً 15–20 يناير) وهو طلب شهر الصرف (فبراير)،
+ * فيُحسب في شهر صرفه. الطارئ مفتوح ويُحسب في شهر رفعه. ←  'YYYY-MM'
+ */
+function orderMonthOf_(type, subAt) {
+  const ms = toMs_(subAt); if (!ms) return '';
+  const ymd = riyadh_(ms);
+  if (isEmergencyType_(type)) return ymd.slice(0, 7);
+  // من يوم بداية النافذة فما بعد = طلب الشهر التالي · قبله = طلب نفس الشهر (متأخر)
+  let y = Number(ymd.slice(0, 4)), m = Number(ymd.slice(5, 7));
+  if (Number(ymd.slice(8, 10)) >= orderRules_().winStart) { m++; if (m > 12) { m = 1; y++; } }
+  return y + '-' + ('0' + m).slice(-2);
+}
+/** لحظة الطلب في فلتر الفترة: الشهري = أول يوم من شهر الطلب، الطارئ = وقت رفعه */
+function periodMs_(r) {
+  const sub = r.submittedAt || r.date;
+  if (isEmergencyType_(r.type)) return toMs_(sub);
+  const m = r.orderMonth || orderMonthOf_(r.type, sub);
+  return m ? new Date(m + '-01T00:00:00+03:00').getTime() : toMs_(sub);
 }
 /** طلبات هذا الشهر لمن يرفع (حسب النوع) */
 /**
@@ -3345,6 +3383,14 @@ function stageOwner_(r, k) {
   else if (k === 'rcv') who = r.nurse;
   return { role: role, roleAr: SLA_ROLE_AR_[role], who: who };
 }
+/** المرحلة الجارية الآن للطلب ومن المسؤول وموعدها (لعدّاد البطاقة): { k, due, late, role, who } */
+function stageNow_(r, R, now) {
+  if (isOff_(r.status) || r.status === ST.RECEIVED || r.backdated) return null;
+  const x = slaOf_(r, R, now).filter(function (s2) { return !s2.done; })[0];
+  if (!x) return null;
+  const o = stageOwner_(r, x.k);
+  return { k: x.k, due: x.due, late: x.late, start: x.start, role: o.role, who: o.who };
+}
 /** تنبيه تلقائي لصاحب المرحلة المتأخرة الآن (مرة واحدة لكل طلب ومرحلة) — من cronTick_ */
 function stageLateAlerts_(now) {
   now = now || Date.now();
@@ -3352,10 +3398,15 @@ function stageLateAlerts_(now) {
   const live = queryRequests_({}).filter(function (r) { return !isOff_(r.status) && r.status !== ST.RECEIVED && !r.backdated; });
   const sent = {};
   read_('StageAlerts').rows.forEach(function (a) { sent[str_(a.RequestID) + '|' + str_(a.Stage)] = true; });
-  const due = [];
+  const due = [], soon = [];
   live.forEach(function (r) {
-    slaOf_(r, R, now).forEach(function (x) { if (!x.done && x.late && !sent[r.id + '|' + x.k]) due.push({ r: r, x: x }); });
+    slaOf_(r, R, now).forEach(function (x) {
+      if (!x.done && x.late && !sent[r.id + '|' + x.k]) due.push({ r: r, x: x });
+      // قبل الموعد: لما يبقى ‎remindBeforePct‎ % من وقت المرحلة (مرة واحدة)
+      else if (!x.done && !x.late && R.remindBeforePct && !sent[r.id + '|' + x.k + ':soon'] && x.due - now <= (x.due - x.start) * R.remindBeforePct / 100) soon.push({ r: r, x: x });
+    });
   });
+  if (soon.length) stageSoonAlerts_(soon.slice(0, 60), now);
   if (!due.length) return 0;
   const batch = due.slice(0, 60); // حد في كل دورة حتى لا تتكدس الرسائل
   withLock_(function () {
@@ -3378,6 +3429,28 @@ function stageLateAlerts_(now) {
     logAction_(r.id, 'تنبيه تأخر مرحلة «' + SLA_STAGE_AR_[k] + '» (' + d.x.hrs + '/' + d.x.target + ' ساعة) ← ' + o.roleAr, 'النظام');
   });
   return batch.length;
+}
+/** «باقي كذا ساعة على موعد المرحلة» لصاحبها — مرة واحدة لكل طلب ومرحلة */
+function stageSoonAlerts_(list, now) {
+  withLock_(function () {
+    tableWithCols_('StageAlerts');
+    list.forEach(function (d) { append_('StageAlerts', { Timestamp: new Date(now), RequestID: d.r.id, Stage: d.x.k + ':soon', Owner: stageOwner_(d.r, d.x.k).role, Hours: d.x.hrs, Target: d.x.target }); });
+  });
+  const docs = doctorAccounts_();
+  list.forEach(function (d) {
+    const r = d.r, k = d.x.k, o = stageOwner_(r, k), left = Math.max(0, (d.x.due - now) / 36e5);
+    const leftTxt = left < 1 ? Math.max(1, Math.round(left * 60)) + ' دقيقة' : round1_(left) + ' ساعة';
+    const dueTxt = Utilities.formatDate(new Date(d.x.due), TZ, 'yyyy-MM-dd HH:mm');
+    const subject = '⏳ باقي ' + leftTxt + ' على موعد «' + SLA_STAGE_AR_[k] + '» — ' + r.id;
+    const body = 'الطلب ' + r.id + ' (' + (r.type || '') + ' · ' + (r.clinic || '') + ' · ' + (r.branch || '') + ')\nالمرحلة: ' + SLA_STAGE_AR_[k] + ' — المسؤول: ' + o.roleAr + (o.who ? ' (' + o.who + ')' : '') +
+      '\nالموعد المستهدف: ' + dueTxt + ' — باقي ' + leftTxt + '.\nأنجزها قبل الموعد حتى لا تُسجَّل متأخرة.';
+    nk_('stage_late');
+    if (o.role === 'doctor') { if (docs[r.doctor]) notifyUser_(docs[r.doctor], subject, body); }
+    else if (o.role === 'branch') notifyNames_(branchManagers_(r.branch), subject, body);
+    else if (o.role === 'nurse') { if (r.nurse) notifyUser_(r.nurse, subject, body); }
+    else if (o.role === 'driver' && o.who) notifyUser_(o.who, subject, body);
+    else notifyProcurement_(r.department, subject, body);
+  });
 }
 /** عدد المراحل المتأخرة الآن التي يملكها المستخدم (للجرس) */
 function myLateStages_(user) {
@@ -3838,7 +3911,7 @@ function getFinance_(user, opts) {
   const byId = {}, inRange = {};
   all.forEach(function (r) {
     byId[r.id] = r;
-    const ms = toMs_(r.submittedAt || r.date);
+    const ms = periodMs_(r); // الشهري بشهر الطلب (الصرف)، الطارئ بتاريخ رفعه
     if ((!from || ms >= from.getTime()) && (!to || ms <= to.getTime())) inRange[r.id] = r;
   });
   let requested = 0, received = 0, returned = 0, dispatched = 0;
@@ -3856,7 +3929,7 @@ function getFinance_(user, opts) {
     const id = str_(it.RequestID), p = unitPrice_(it, pr(it.ItemName));
     lineP[id + '|' + str_(it.ItemName)] = p;
     const any = byId[id];
-    if (any && !any.awaitingDoctor) { const m = monthOf_(any.submittedAt || any.date); byMonth[m] = (byMonth[m] || 0) + targetQty_(it) * p; }
+    if (any && !any.awaitingDoctor) { const m = any.orderMonth || monthOf_(any.submittedAt || any.date); byMonth[m] = (byMonth[m] || 0) + targetQty_(it) * p; }
     const r = inRange[id];
     if (!r) return;
     requested += (num_(it.RequestedQty) || 0) * p;
@@ -3887,6 +3960,13 @@ function getFinance_(user, opts) {
     byType: byType, byTypeReceived: byTypeRcv, branches: rep.branches, clinics: rep.clinics, doctors: rep.doctors, billing: rep.billing, docBranches: rep.docBranches, docTypes: rep.docTypes, topItems: rep.topItems,
     badPrices: rep.badPrices, trend: trend
   };
+}
+
+/** شيت كل الأطباء للفترة والفرع: كم صنف وكم ماتيريال وكم مستهلك (من المستلم الصافي) — للمالية والتموين */
+function getDoctorTypes_(user, opts) {
+  opts = opts || {};
+  const rep = getStatsReport_(user, { from: opts.from, to: opts.to, branch: opts.branch });
+  return { from: rep.from, to: rep.to, branch: str_(opts.branch), generatedAt: new Date(), doctors: rep.docTypes, byBranch: rep.docTypesByBranch, branches: getBranches_(), noPrices: !!NO_PRICES_ };
 }
 
 /** قائمة الأسعار كما في تبويب ItemsCatalog (مع التنبيه على الخلايا الخاطئة) */
@@ -3929,7 +4009,7 @@ function getDoctorItemStats_(user, opts) {
   const month = /^\d{4}-\d{2}$/.test(str_(opts.month)) ? str_(opts.month) : now;
   const doctor = str_(opts.doctor), branch = str_(opts.branch);
   const reqs = queryRequests_(withArchive_({}, { archive: true })).filter(function (r) {
-    return r.doctor && !isOff_(r.status) && monthOf_(r.submittedAt || r.date) === month && (!doctor || r.doctor === doctor) && (!branch || r.branch === branch);
+    return r.doctor && !isOff_(r.status) && (r.orderMonth || monthOf_(r.submittedAt || r.date)) === month && (!doctor || r.doctor === doctor) && (!branch || r.branch === branch);
   });
   const items = itemsByRequest_(), by = {};
   reqs.forEach(function (r) {
@@ -4003,6 +4083,7 @@ function getRequestsApi_(user, filters) {
   const dept = user.screen === 'procurement' ? userDept_(user) : '';
   const out = dept ? list.filter(function (r) { return deptMatch_(dept, r.department); }) : list;
   markExtWait_(out, user.screen === 'procurement' || user.screen === 'admin'); // أسماء الموردين للتموين والأدمن فقط
+  withStageNow_(out);
   // شحنات الطلب اللي عند السواقين الآن (لتغيير السواق من بطاقة الطلب نفسه)
   try {
     const tr = {};
@@ -4036,11 +4117,16 @@ function markExtWait_(list, showSupplier) {
       expected: os.map(function (o) { return o.expected; }).filter(String).sort()[0] || '' };
   });
 }
-function getMyRequests_(user, opts) { return queryRequests_(withArchive_({ nurse: user.name }, opts)); }
+function getMyRequests_(user, opts) { return withStageNow_(queryRequests_(withArchive_({ nurse: user.name }, opts))); }
+/** عدّاد المرحلة الجارية لكل طلب مفتوح (من المسؤول، والموعد) */
+function withStageNow_(list) {
+  try { const R = orderRules_(), now = Date.now(); list.forEach(function (r) { const x = stageNow_(r, R, now); if (x) r.stageNow = x; }); } catch (e) { /* اختياري */ }
+  return list;
+}
 function getDoctorRequests_(user, opts) {
   // مدير الفرع: طلبات الهاوس كيبر التي يعتمدها هو (في فرعه)
   if (user.screen === 'branch') return queryRequests_(withArchive_({}, opts)).filter(function (r) { return r.approver === 'branch' && branchManagers_(r.branch).indexOf(user.name) !== -1; });
-  return queryRequests_(withArchive_({ doctorUser: user }, opts));
+  return withStageNow_(queryRequests_(withArchive_({ doctorUser: user }, opts)));
 }
 
 
@@ -7460,7 +7546,7 @@ function getDoctorReport_(user, opts) {
   const reqs = queryRequests_({}).filter(function (r) {
     if (isOff_(r.status)) return false;
     if (docNames.indexOf(billedTo_(r, bill)) === -1) return false;
-    const ms = toMs_(r.submittedAt || r.date);
+    const ms = periodMs_(r);
     return (!from || ms >= from.getTime()) && (!to || ms <= to.getTime());
   });
   const top = {};
@@ -7558,9 +7644,10 @@ function getTypeReport_(user, p) {
     const r = mapRequest_(row);
     if (!r.type || r.status === ST.CANCELLED) return;
     const at = r.submittedAt || r.date, day = at ? riyadh_(toMs_(at)) : '';
-    if (month && day.slice(0, 7) !== month) return;
+    const om = r.orderMonth || day.slice(0, 7);
+    if (month && om !== month) return;
     if (branch && r.branch !== branch) return;
-    rows.push({ id: r.id, date: day, month: day.slice(0, 7), type: r.type, exempt: r.exempt, status: r.status, doctor: r.doctor, clinic: r.clinic,
+    rows.push({ id: r.id, date: day, month: om, type: r.type, exempt: r.exempt, status: r.status, doctor: r.doctor, clinic: r.clinic,
       branch: r.branch, nurse: r.nurse, department: r.department, items: items[r.id] || [] });
   });
   return { month: month, branch: branch, rows: rows };
@@ -7585,7 +7672,7 @@ function getStatsReport_(user, opts) {
     if (branch && r.branch !== branch) return false;
     if (seenId[r.id]) return false;
     seenId[r.id] = true;
-    const ms = toMs_(r.submittedAt || r.date);
+    const ms = periodMs_(r);
     return (!from || ms >= from.getTime()) && (!to || ms <= to.getTime());
   });
   const H = 36e5;
@@ -7596,6 +7683,7 @@ function getStatsReport_(user, opts) {
   const bill = billingIndex_(), byBill = {};
   const docLines = {}; // الأصناف المكوّنة لقيمة كل طبيب
   const byDocBranch = {}; // صرف كل طبيب في كل فرع (مستهلك / ماتيريال) — ما يُحسب عليه فقط
+  const byDocBr2 = {}; // نفس الحسبة لكل طبيب في كل فرع (للتصدير)
   const byDocType = {}; // لكل طبيب (من يُفوتر عليه): الماتيريال / المستهلك / الأدوات — الكمية الصافية المستلمة وقيمتها، يُحسب أو لا
   let partial = 0;
   const docCharge = {};
@@ -7613,6 +7701,10 @@ function getStatsReport_(user, opts) {
           const dt = byDocType[who] || (byDocType[who] = { name: who, requests: {}, material: { qty: 0, value: 0, lines: 0 }, consumable: { qty: 0, value: 0, lines: 0 }, tools: { qty: 0, value: 0, lines: 0 } });
           const tk2 = ctype[k] === ITEM_TYPES_[1] ? 'material' : ctype[k] === ITEM_TYPES_[2] || ctype[k] === ITEM_TYPES_[3] ? 'tools' : 'consumable';
           dt[tk2].qty += q; dt[tk2].value = round2_(dt[tk2].value + v); dt[tk2].lines++; dt.requests[r.id] = true;
+          if (charged_(docCharge[who], ctype[k])) { const ek = isEmergencyType_(r.type) ? 'chargedE' : 'chargedM'; dt[ek] = round2_((dt[ek] || 0) + v); }
+          const bk2 = who + '|' + (r.branch || '—'), db2 = byDocBr2[bk2] || (byDocBr2[bk2] = { name: who, branch: r.branch || '—', items: {}, requests: {}, material: { qty: 0, value: 0 }, consumable: { qty: 0, value: 0 }, tools: { qty: 0, value: 0 }, charged: 0 });
+          db2[tk2].qty += q; db2[tk2].value = round2_(db2[tk2].value + v); db2.items[n] = true; db2.requests[r.id] = true;
+          if (charged_(docCharge[who], ctype[k])) db2.charged = round2_(db2.charged + v);
         }
         if (who && v && charged_(docCharge[who], ctype[k])) {
           const db = byDocBranch[who] || (byDocBranch[who] = {});
@@ -7684,10 +7776,16 @@ function getStatsReport_(user, opts) {
     docTypes: Object.keys(byDocType).map(function (n) {
       const d = byDocType[n], ch = docCharge[n] || CHARGE_DEFAULT_;
       const charged = round2_((charged_(ch, ITEM_TYPES_[1]) ? d.material.value : 0) + (charged_(ch, ITEM_TYPES_[0]) ? d.consumable.value : 0) + (charged_(ch, ITEM_TYPES_[2]) ? d.tools.value : 0));
-      const o = { name: n, charge: ch, requests: Object.keys(d.requests).length, material: d.material, consumable: d.consumable, tools: d.tools, charged: charged };
-      if (NO_PRICES_) { ['material', 'consumable', 'tools'].forEach(function (k) { o[k] = { qty: d[k].qty, lines: d[k].lines }; }); delete o.charged; }
+      const o = { name: n, charge: ch, requests: Object.keys(d.requests).length, material: d.material, consumable: d.consumable, tools: d.tools, charged: charged, chargedM: d.chargedM || 0, chargedE: d.chargedE || 0 };
+      if (NO_PRICES_) { ['material', 'consumable', 'tools'].forEach(function (k) { o[k] = { qty: d[k].qty, lines: d[k].lines }; }); delete o.charged; delete o.chargedM; delete o.chargedE; }
       return o;
     }).sort(function (a, b) { return (b.charged || 0) - (a.charged || 0) || b.material.qty - a.material.qty; }),
+    docTypesByBranch: Object.keys(byDocBr2).map(function (k) {
+      const d = byDocBr2[k], o = { name: d.name, branch: d.branch, charge: docCharge[d.name] || CHARGE_DEFAULT_, items: Object.keys(d.items).length, requests: Object.keys(d.requests).length,
+        material: d.material, consumable: d.consumable, tools: d.tools, charged: d.charged };
+      if (NO_PRICES_) { ['material', 'consumable', 'tools'].forEach(function (x) { o[x] = { qty: d[x].qty }; }); delete o.charged; }
+      return o;
+    }).sort(function (a, b) { return a.name.localeCompare(b.name) || a.branch.localeCompare(b.branch); }),
     topItems: Object.keys(items).map(function (k) { return items[k]; }).sort(function (a, b) { return (NO_PRICES_ ? 0 : b.value - a.value) || b.qty - a.qty; }).slice(0, 12)
   };
 }

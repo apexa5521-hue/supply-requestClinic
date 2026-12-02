@@ -676,8 +676,10 @@ test('doctor report: priced items and totals for a month or a cumulative period'
   assert.equal(ra.total, 145);
   assert.equal(all.top[0].item, 'Itero Sleeve');
 
-  const jan = api(d, 'getDoctorReport', { from: '2025-01-01', to: '2025-01-31' });
-  assert.deepEqual(jan.rows.map(r => r.id), [b]);
+  // طلب شهري رُفع 15 يناير (داخل النافذة) = طلب فبراير: يظهر في فبراير لا يناير
+  assert.deepEqual(api(d, 'getDoctorReport', { from: '2025-01-01', to: '2025-01-31' }).rows.map(r => r.id), [], 'monthly request raised in the January window is not a January order');
+  const feb = api(d, 'getDoctorReport', { from: '2025-02-01', to: '2025-02-28' });
+  assert.deepEqual(feb.rows.map(r => r.id), [b], 'it is February\'s order');
   const upTo = api(d, 'getDoctorReport', { from: '', to: '2025-06-30' }); // تراكمي حتى تاريخ
   assert.deepEqual(upTo.rows.map(r => r.id), [b]);
   throwsCode(() => api(d, 'getDoctorReport', { from: '2025-02-01', to: '2025-01-01' }), 'ERR_BAD_RANGE');
@@ -2498,6 +2500,49 @@ test('doctor billing: fixed (clinic) doctors carry their whole clinic, box docto
   assert.deepEqual([rk.summary.total, rk.rows.length, rk.basis], [b['د. خالد'].value, 2, 'clinic'], 'doctor report matches the billing table');
   assert.ok(rk.rows.some(r => r.orderedBy === 'د. فهد'), 'shows who ordered a request billed to him');
   assert.equal(api(mona, 'getDoctorReport', { doctor: 'د. فهد' }).rows.length, 0, 'not billed twice');
+});
+
+test('order month: a monthly request raised in the window (15 Jan) is February’s; emergency counts in its own month; send-to-branch window and the stage countdown', () => {
+  const { api, login, gas, ctx } = boot();
+  const n = login('سارة', '1111'), f = login('نواف', '7777'), p = login('علي', '3333');
+  const mk = type => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type, items: [{ name: 'PROPHY PASTE', qty: type === 'طارئ' ? 1 : 2 }] }).id;
+  const m = mk('شهري'), e = mk('طارئ');
+  const t = gas.ss.getSheetByName('Requests'), H = t._data[0];
+  t._data.find(r => r[0] === m)[H.indexOf('SubmittedAt')] = new Date('2027-01-16T08:00:00Z');
+  t._data.find(r => r[0] === e)[H.indexOf('SubmittedAt')] = new Date('2027-01-16T08:00:00Z');
+  ctx.onEdit({ range: { getSheet: () => t } });
+  receiveAll(gas, ctx);
+  const ids = rg => api(f, 'getDoctorReport', Object.assign({ doctor: 'د. نورة' }, rg)).rows.map(r => r.id).sort();
+  assert.deepEqual(ids({ from: '2027-01-01', to: '2027-01-31' }), [e], 'January: only the emergency raised in January');
+  assert.deepEqual(ids({ from: '2027-02-01', to: '2027-02-28' }), [m], 'February: the monthly order raised in the January window');
+  const reqs = api(p, 'getRequests', {});
+  assert.deepEqual([reqs.find(r => r.id === m).orderMonth, reqs.find(r => r.id === e).orderMonth], ['2027-02', '2027-01']);
+  // procurement exports the per-doctor sheet too
+  const dt = api(p, 'getDoctorTypes', { from: '2027-02-01', to: '2027-02-28' });
+  assert.ok(dt.doctors.some(d => d.name === 'د. نورة') && dt.byBranch.some(d => d.name === 'د. نورة' && d.branch === 'الرياض'), 'per doctor and per branch');
+  throwsCode(() => api(n, 'getDoctorTypes', {}), 'ERR_FORBIDDEN');
+});
+
+test('send-to-branch window for monthly requests (date and time from/to) + countdown on the request + an alert before the target', () => {
+  const { api, login, gas, ctx } = boot();
+  const n = login('سارة', '1111'), p = login('علي', '3333'), adm = login('المدير', '1234');
+  api(adm, 'saveOrderRules', { sendFromDay: 1, sendFromHour: 0, sendToDay: 28, sendToHour: 12, remindBeforePct: 50 });
+  const R = api(n, 'getOrderRules');
+  assert.deepEqual([R.sendFromDay, R.sendToDay, R.sendToHour, R.remindBeforePct], [1, 28, 12, 50]);
+  const id = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 1 }] }).id;
+  api(p, 'bulkUpdateStatus', [id], 'قيد التجهيز');
+  const r = api(p, 'getRequests', {}).find(x => x.id === id);
+  assert.equal(r.stageNow.k, 'send', 'current stage: send to branch');
+  assert.equal(r.stageNow.role, 'procurement', 'owned by procurement');
+  const due = new Date(r.stageNow.due);
+  assert.equal(new Date(due.getTime() + 3 * 36e5).toISOString().slice(0, 16), r.orderMonth + '-28T12:59', 'due = day 28 of the order month at 12:59 (Riyadh)');
+  assert.ok(api(n, 'getMyRequests').find(x => x.id === id).stageNow, 'the nurse sees the countdown too');
+  // تنبيه قبل الموعد: لما يبقى ≤ 50% من الوقت (مرة واحدة)
+  const sa = () => rows(gas, 'StageAlerts').filter(a => a.RequestID === id && /:soon$/.test(a.Stage)).length;
+  ctx.stageLateAlerts_(r.stageNow.due - 60e3);
+  assert.equal(sa(), 1, 'a «time left» alert went to the owner');
+  ctx.stageLateAlerts_(r.stageNow.due - 30e3);
+  assert.equal(sa(), 1, 'only once');
 });
 
 test('finance doctor billing: the default rule is material only; per doctor material vs consumables for the period (net received), charged follows the settings', () => {

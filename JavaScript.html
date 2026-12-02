@@ -1019,7 +1019,22 @@ function slaTag(r) {
   return x ? '<div class="sla over" title="' + esc(t('sla_late_h')) + '">' + icon('alert', 'i-sm') + '<span>' + esc(t('sla_late', { s: t('sla_' + x.k), h: fmtNum(x.hrs, 0), t: x.target })) + '</span></div>' : '';
 }
 /* الطارئ: شريط المهلة (48 ساعة افتراضياً) من الرفع حتى الموعد */
+/* عدّاد المرحلة الجارية: من المسؤول وكم باقي على موعدها (أو كم تأخر) — يظهر لكل طلب مفتوح */
+const STAGE_ROLE_SCREEN = { doctor: 'doctor', branch: 'branch', procurement: 'procurement', driver: 'driver', nurse: 'nurse' };
+function stageClock(r) {
+  const x = r.stageNow; if (!x || !x.due) return '';
+  const left = (x.due - Date.now()) / 36e5, mine = S.user && (STAGE_ROLE_SCREEN[x.role] === S.user.screen || (x.role === 'driver' && S.user.screen === 'procurement'));
+  const span = Math.max(1, (x.due - (x.start || x.due)) / 36e5), pct = Math.min(100, Math.max(0, 100 - left / span * 100));
+  const fmtL = h => h >= 48 ? t('sc_days', { n: Math.floor(h / 24) }) + (Math.floor(h % 24) ? ' ' + t('sc_hours', { n: Math.floor(h % 24) }) : '') : h >= 1 ? t('sc_hours', { n: Math.floor(h) }) + (Math.round((h % 1) * 60) ? ' ' + t('sc_mins', { n: Math.round((h % 1) * 60) }) : '') : t('sc_mins', { n: Math.max(1, Math.round(h * 60)) });
+  const lbl = left > 0 ? t('stc_left', { s: t('sla_' + x.k), l: fmtL(left) }) : t('stc_over', { s: t('sla_' + x.k), l: fmtL(-left) });
+  return '<div class="sla stc' + (left <= 0 ? ' over' : pct >= 75 ? ' risk' : '') + (mine ? ' mine' : '') + '" title="' + esc(t('stc_due', { d: fmtDateTime(x.due) })) + '">' + icon('clock', 'i-sm') +
+    '<span>' + esc(lbl) + ' · <b>' + esc(t('stc_owner', { r: t('stc_role_' + x.role) })) + (x.who ? ' (' + esc(x.who) + ')' : '') + '</b>' + (mine ? ' <span class="tag late">' + esc(t('stc_yours')) + '</span>' : '') + '</span>' +
+    '<span class="sla-bar"><i data-w="' + Math.max(4, Math.round(pct)) + '%"></i></span></div>';
+}
 function slaBar(r) {
+  return stageClock(r) + slaBar0(r);
+}
+function slaBar0(r) {
   if (r.type !== 'طارئ' || !r.dueAt || ['received', 'cancelled', 'rejected'].indexOf(procStage(r)) !== -1) return '';
   const s = toDate(r.submittedAt || r.date), d = toDate(r.dueAt);
   if (!s || !d || d <= s) return '';
@@ -3331,6 +3346,7 @@ VIEWS.requests = {
       // قواعد الطلبات كما حددتها الإدارة/الجودة/المالية: النافذة، الصرف، الطارئ، حدود الأطباء — للتموين أيضاً
       '<div class="rule-slot">' + ruleBarHtml() + '</div>' +
       '<div id="procCycle"></div>' +
+      '<div class="row-wrap" style="justify-content:flex-end;margin:-4px 0 8px"><button class="btn btn-sm" data-act="dtExport">' + icon('file', 'i-sm') + esc(t('dte_btn')) + '</button></div>' +
       '<div id="procChips"></div><div id="procHint"></div>' +
       '<div class="card card-pad" id="procFilters" style="padding:14px"><div class="form-grid proc-grid">' +
         '<div class="input-icon">' + icon('search') + '<input class="input" data-input="procQ" value="' + esc(p.q) + '" placeholder="' + esc(t('search_requests')) + '"></div>' +
@@ -4655,7 +4671,7 @@ function billingHtml(rows) {
 }
 function rpStatsHtml(st, range) {
   RP_NM = rpMoneyElsewhere();
-  try { return rpStatsHtml_(st, range) + (RP_NM ? '<div class="alert info"><span class="alert-ic">' + icon('cart') + '</span><span>' + esc(t('rp_money_in_fin')) + ' <button type="button" class="link-btn" data-act="nav" data-view="finance">' + esc(t('nav_finance')) + '</button></span></div>' : ''); } finally { RP_NM = false; }
+  try { return periodBasisNote() + rpStatsHtml_(st, range) + (RP_NM ? '<div class="alert info"><span class="alert-ic">' + icon('cart') + '</span><span>' + esc(t('rp_money_in_fin')) + ' <button type="button" class="link-btn" data-act="nav" data-view="finance">' + esc(t('nav_finance')) + '</button></span></div>' : ''); } finally { RP_NM = false; }
 }
 function rpStatsHtml_(st, range) {
   const s = st.summary, cur = ' ' + t('currency');
@@ -5719,6 +5735,7 @@ const SLA_FIELD = { appr: 'slaAppr', prep: 'slaPrep', send: 'slaSend', arr: 'sla
 const RULE_FIELDS = [
   { sec: 'rl_monthly', icon: 'calendar', fields: [['winStart', 'rl_win_start', 1, 31], ['winEnd', 'rl_win_end', 1, 31], ['dispatchDay', 'rl_dispatch', 1, 31, 'rl_dispatch_h'], ['monthlyMax', 'rl_monthly_max', 0, 99, 'rl_zero'], ['monthlyLock', 'rl_monthly_lock', 0, 1, 'rl_monthly_lock_h', 'toggle']] },
   { sec: 'rl_emergency', icon: 'zap', fields: [['emergencyMax', 'rl_em_max', 0, 99, 'rl_zero'], ['emergencyHours', 'rl_em_hours', 3, 48, 'rl_em_hours_h'], ['emergencyMaxItems', 'rl_em_items', 0, 200, 'rl_em_items_h']] },
+  { sec: 'rl_send_win', icon: 'truck', hint: 'rl_send_win_h', fields: [['sendFromDay', 'rl_send_from_day', 1, 31], ['sendFromHour', 'rl_send_from_hour', 0, 23], ['sendToDay', 'rl_send_to_day', 1, 31], ['sendToHour', 'rl_send_to_hour', 0, 23, 'rl_send_to_h'], ['remindBeforePct', 'rl_remind_pct', 0, 90, 'rl_remind_pct_h']] },
   { sec: 'rl_free', icon: 'lock', fields: [['freeLocked', 'rl_free_lock', 0, 1, 'rl_free_lock_h', 'toggle']] },
   { sec: 'rl_remind', icon: 'bell', fields: [['remindOn', 'rl_remind_on', 0, 1, 'rl_remind_on_h', 'toggle', ['rl_off', 'rl_on']], ['remindDaysBefore', 'rl_remind_days', 0, 10, 'rl_remind_days_h'], ['remindHour', 'rl_remind_hour', 0, 23, 'rl_remind_hour_h']] },
   // الوقت المستهدف لكل مرحلة (ساعات) — مؤشرات الأداء
@@ -5736,7 +5753,7 @@ function renderRulesForm() {
   if (!box || !R) return;
   const ro = !R.canEdit;
   box.innerHTML = (ro ? '<div class="hint" style="margin-bottom:12px">' + icon('lock', 'i-sm') + ' ' + esc(t('rl_readonly')) + '</div>' : '') +
-    '<div class="grid-2">' + RULE_FIELDS.map(g => '<section class="card"><div class="card-head"><h3>' + icon(g.icon) + esc(t(g.sec)) + '</h3></div><div class="card-body stack">' +
+    '<div class="grid-2">' + RULE_FIELDS.map(g => '<section class="card"><div class="card-head"><h3>' + icon(g.icon) + esc(t(g.sec)) + '</h3></div><div class="card-body stack">' + (g.hint ? '<div class="hint">' + esc(t(g.hint, { a: R.winStart, b: R.winEnd })) + '</div>' : '') +
       g.fields.map(f => '<div class="field"><label for="rl_' + f[0] + '">' + esc(t(f[1])) + '</label>' +
         (f[5] === 'toggle'
           ? '<select class="select rl-in" id="rl_' + f[0] + '" data-k="' + f[0] + '" min="0" max="1"' + (ro ? ' disabled' : '') + '><option value="0"' + (R[f[0]] ? '' : ' selected') + '>' + esc(t(f[6] ? f[6][0] : 'rl_free_open')) + '</option><option value="1"' + (R[f[0]] ? ' selected' : '') + '>' + esc(t(f[6] ? f[6][1] : 'rl_free_closed')) + '</option></select>'
@@ -7034,16 +7051,59 @@ function docTypesHtml(list, range) {
       (np ? '' : '<td class="num' + (off ? ' dt-off' : '') + '"><button type="button" class="link-btn" data-act="dtDrill" data-doc="' + esc(r.name) + '" data-k="' + k + '" data-m="val" title="' + esc(t('dt_val_h')) + '">' + fmtNum(c.value, 2) + '</button>' + (off ? '<div class="hint">' + esc(t('ch_not_charged')) + '</div>' : '') + '</td>'); };
   const head2 = k => '<th class="num">' + esc(t('dt_units')) + '</th>' + (np ? '' : '<th class="num">' + esc(t('dt_amount')) + '</th>');
   return '<section class="card" id="fnDocTypes"><div class="card-head"><div><h2>' + icon('steth') + esc(t('dt_title', { p: periodLabel(range) })) + '</h2><div class="hint">' + esc(t('dt_sub')) + '</div></div>' +
-    '<div class="row-wrap"><div class="input-icon" style="width:220px">' + icon('search') + '<input class="input" data-input="fnDtQ" value="' + esc(FN.dtQ || '') + '" placeholder="' + esc(t('db_search')) + '"></div></div></div>' +
+    '<div class="row-wrap"><div class="input-icon" style="width:220px">' + icon('search') + '<input class="input" data-input="fnDtQ" value="' + esc(FN.dtQ || '') + '" placeholder="' + esc(t('db_search')) + '"></div>' +
+      '<button class="btn btn-sm btn-primary" data-act="dtExport">' + icon('file', 'i-sm') + esc(t('dte_btn')) + '</button></div></div>' +
+    '<div class="card-body" style="padding-bottom:0">' + periodBasisNote() + '</div>' +
     '<div class="card-body"><div class="table-wrap"><table class="table dt-table"><thead><tr><th rowspan="2">' + esc(t('rep_doctor')) + '</th><th rowspan="2">' + esc(t('ch_label')) + '</th>' +
       '<th colspan="' + (np ? 1 : 2) + '" class="dt-mat">' + esc(t('dt_material')) + '</th><th colspan="' + (np ? 1 : 2) + '">' + esc(t('dt_consumable')) + '</th>' + (hasTools ? '<th colspan="' + (np ? 1 : 2) + '">' + esc(t('dt_tools')) + '</th>' : '') +
       (np ? '' : '<th rowspan="2" class="num">' + esc(t('dt_charged')) + '</th>') + '<th rowspan="2"></th></tr><tr>' + head2() + head2() + (hasTools ? head2() : '') + '</tr></thead><tbody>' +
     rows.map(r => '<tr><td><b>' + esc(r.name) + '</b><div class="hint">' + esc(t('dt_reqs', { n: r.requests })) + '</div></td><td><span class="tag">' + esc(t('ch_' + r.charge)) + '</span></td>' +
-      cell(r, 'material') + cell(r, 'consumable') + (hasTools ? cell(r, 'tools') : '') + (np ? '' : '<td class="num"><b>' + fmtNum(r.charged || 0, 2) + '</b></td>') +
+      cell(r, 'material') + cell(r, 'consumable') + (hasTools ? cell(r, 'tools') : '') + (np ? '' : '<td class="num"><b>' + fmtNum(r.charged || 0, 2) + '</b>' + (r.chargedE ? '<div class="hint">' + esc(t('dt_split', { m: fmtNum(r.chargedM || 0, 2), e: fmtNum(r.chargedE, 2) })) + '</div>' : '') + '</td>') +
       '<td class="num"><button class="btn btn-ghost btn-sm" data-act="dtXlsx" data-doc="' + esc(r.name) + '" title="' + esc(t('rep_csv')) + '">' + icon('file', 'i-sm') + '</button></td></tr>').join('') +
     '</tbody>' + (np ? '' : '<tfoot><tr><td colspan="2"><b>' + esc(t('rep_total')) + '</b></td>' + ['material', 'consumable'].concat(hasTools ? ['tools'] : []).map(k => '<td class="num">' + fmtNum(rows.reduce((a, r) => a + ((r[k] || {}).qty || 0), 0), 0) + '</td><td class="num">' + fmtNum(rows.reduce((a, r) => a + ((r[k] || {}).value || 0), 0), 2) + '</td>').join('') +
       '<td class="num"><b>' + fmtNum(rows.reduce((a, r) => a + (r.charged || 0), 0), 2) + '</b></td><td></td></tr></tfoot>') + '</table></div></div></section>';
 }
+/* مفهوم الشهر: الشهري يُحسب في شهر طلبه (يُرفع في نافذة الشهر السابق)، والطارئ في شهر رفعه */
+function periodBasisNote() {
+  const R = S.rules && S.rules.winStart ? S.rules : { winStart: 15, winEnd: 20 };
+  return '<div class="alert info period-note"><span class="alert-ic">' + icon('calendar') + '</span><span>' + esc(t('pb_note', { a: R.winStart, b: R.winEnd })) + '</span></div>';
+}
+/* تصدير شيت كل الأطباء: كم صنف وكم ماتيريال وكم مستهلك من المستلم — بالشهر والفرع (المالية والتموين) */
+ACT.dtExport = () => {
+  const cur = todayStr().slice(0, 7), months = [];
+  let y = Number(cur.slice(0, 4)), mo = Number(cur.slice(5, 7)) + 1;
+  if (mo > 12) { mo = 1; y++; }
+  for (let i = 0; i < 14; i++) { months.push(y + '-' + ('0' + mo).slice(-2)); mo--; if (mo < 1) { mo = 12; y--; } }
+  const m = openModal({ title: esc(t('dte_btn')), icon: 'file', size: 'sm',
+    body: '<div class="field"><label for="dteM">' + esc(t('dte_month')) + '</label><select class="select" id="dteM">' + months.map(x => '<option value="' + x + '"' + (x === cur ? ' selected' : '') + '>' + esc(monthLabel(x)) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label for="dteB">' + esc(t('branch')) + '</label><select class="select" id="dteB"><option value="">' + esc(t('all_branches')) + '</option>' + (S.branches || []).map(b => '<option>' + esc(b) + '</option>').join('') + '</select></div>' +
+      periodBasisNote() + '<div class="field-error hidden">' + icon('alert', 'i-sm') + '<span></span></div>',
+    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="dteGo">' + icon('file', 'i-sm') + esc(t('rep_csv')) + '</button>' });
+  $('#dteGo', m.el).addEventListener('click', e => {
+    const b = e.currentTarget, mon = $('#dteM', m.el).value, br = $('#dteB', m.el).value, rg = monthRange(mon);
+    busy(b, true);
+    call('getDoctorTypes', Object.assign({ branch: br }, rg)).then(d => {
+      busy(b, false); closeModal(m);
+      const np = d.noPrices;
+      const tc = k => [t('dt_' + k) + ' · ' + t('dt_units')].concat(np ? [] : [t('dt_' + k) + ' · ' + t('dt_amount')]);
+      const val = (o, k) => [(o[k] || {}).qty || 0].concat(np ? [] : [(o[k] || {}).value || 0]);
+      const head1 = [t('rep_doctor'), t('ch_label'), t('dte_reqs')].concat(tc('material'), tc('consumable'), tc('tools')).concat(np ? [] : [t('dt_charged'), t('dte_charged_m'), t('dte_charged_e')]);
+      const rows1 = d.doctors.map(o => [o.name, t('ch_' + o.charge), o.requests].concat(val(o, 'material'), val(o, 'consumable'), val(o, 'tools')).concat(np ? [] : [o.charged || 0, o.chargedM || 0, o.chargedE || 0]));
+      const head2 = [t('rep_doctor'), t('branch'), t('ch_label'), t('dte_items'), t('dte_reqs')].concat(tc('material'), tc('consumable'), tc('tools')).concat(np ? [] : [t('dt_charged')]);
+      const rows2 = d.byBranch.map(o => [o.name, o.branch, t('ch_' + o.charge), o.items, o.requests].concat(val(o, 'material'), val(o, 'consumable'), val(o, 'tools')).concat(np ? [] : [o.charged || 0]));
+      const W = (S.rules || {}).winStart || 15, W2 = (S.rules || {}).winEnd || 20;
+      const info = [[t('rep_period'), monthLabel(mon)], [t('branch'), br || t('all_branches')], [t('rep_generated'), fmtDateTime(d.generatedAt)],
+        [t('dx_note'), t('pb_note', { a: W, b: W2 })], [t('dx_note'), t('dx_note_txt')]];
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(xlsxBook([
+        { name: t('dte_s1'), head: head1, rows: rows1, widths: [26, 18, 8, 10, 12, 10, 12, 10, 12, 12, 12, 12] },
+        { name: t('dte_s2'), head: head2, rows: rows2, widths: [26, 14, 18, 8, 8, 10, 12, 10, 12, 10, 12, 12] },
+        { name: t('dx_sheet_sum'), head: [t('dx_field'), t('dx_val')], rows: info, widths: [22, 90], filter: false }]));
+      a.download = 'doctors-material-consumables-' + mon + (br ? '-branch' : '') + '.xlsx';
+      document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    }).catch(er => { busy(b, false); const x = $('.field-error', m.el); x.querySelector('span').textContent = errMsg(er); x.classList.remove('hidden'); });
+  });
+};
 const chargedClient = (charge, k) => charge === 'all' || (charge || 'material') === k;
 ACT.fnDtQ = debounce(el => { FN.dtQ = el.value.trim(); const sec = $('#fnDocTypes'); if (sec && FN.data) { sec.outerHTML = docTypesHtml(FN.data.docTypes, FN.range); const i = $('#fnDocTypes [data-input="fnDtQ"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } } }, 200);
 function dtReport(doc) {
@@ -11733,6 +11793,24 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { dlx_s1: 'المراحل الأكثر تأخراً', dlx_s2: 'المسؤولون عن التأخير', dlx_s3: 'كل التأخيرات', dlx_late_pct: 'نسبة التأخر', dlx_avg_over: 'متوسط التأخر (ساعة)', dlx_max_over: 'أطول تأخر (ساعة)' });
+Object.assign(I18N.en, { dlx_s1: 'Most delayed stages', dlx_s2: 'Who is responsible', dlx_s3: 'All delays', dlx_late_pct: 'Late %', dlx_avg_over: 'Avg overdue (h)', dlx_max_over: 'Longest overdue (h)' });
+Object.assign(I18N.ar, { pb_note: 'الطلب الشهري يُحسب في «شهر الطلب»: يُرفع مسبقاً من يوم {a} (النافذة {a}–{b}) فيُحسب للشهر التالي — مثلاً طلب 15 يناير = طلب فبراير. الطارئ مفتوح ويُحسب في شهر رفعه، ويظهر منفصلاً.',
+  dt_split: 'شهري {m} · طارئ {e}', dte_btn: 'تصدير حسبة الأطباء', dte_month: 'الشهر', dte_reqs: 'الطلبات', dte_items: 'عدد الأصناف', dte_charged_m: 'المحسوب من الشهري', dte_charged_e: 'المحسوب من الطارئ', dte_s1: 'كل الأطباء', dte_s2: 'حسب الفرع',
+  rl_send_win: 'الإرسال للفرع (الشهري)', rl_send_win_h: 'الطلب الشهري يُرفع في النافذة ({a}–{b}) ويُرسل للفرع في شهره خلال هذه الفترة (التاريخ والوقت من/إلى)، ثم يوصله السواق، والممرضة تستلم خلال «وقت الاستلام» من وصوله.',
+  rl_send_from_day: 'من يوم', rl_send_from_hour: 'من الساعة (0–23)', rl_send_to_day: 'إلى يوم', rl_send_to_hour: 'إلى الساعة (0–23)', rl_send_to_h: 'بعد هذا الموعد يُعد الإرسال متأخراً ويُنبَّه التموين',
+  rl_remind_pct: 'تنبيه قبل الموعد (%)', rl_remind_pct_h: 'يوصل المسؤول عن المرحلة تنبيه «باقي كذا» لما يبقى هذا الجزء من وقتها (0 = بدون)',
+  stc_left: '«{s}»: باقي {l}', stc_over: '«{s}»: متأخر {l}', stc_owner: 'المسؤول: {r}', stc_due: 'الموعد المستهدف: {d}', stc_yours: 'عليك',
+  stc_role_doctor: 'الطبيب', stc_role_branch: 'مدير الفرع', stc_role_procurement: 'التموين', stc_role_driver: 'السواق', stc_role_nurse: 'الممرضة',
+  sc_days: '{n} يوم', sc_hours: '{n} س', sc_mins: '{n} د' });
+Object.assign(I18N.en, { pb_note: 'Monthly requests count in their «order month»: raised in advance from day {a} (window {a}–{b}) they belong to the next month — e.g. a 15 January request is February’s. Emergency requests are open and count in the month they were raised, shown separately.',
+  dt_split: 'monthly {m} · emergency {e}', dte_btn: 'Export doctor billing', dte_month: 'Month', dte_reqs: 'Requests', dte_items: 'Items', dte_charged_m: 'Charged — monthly', dte_charged_e: 'Charged — emergency', dte_s1: 'All doctors', dte_s2: 'By branch',
+  rl_send_win: 'Send to branch (monthly)', rl_send_win_h: 'Monthly requests are raised in the window ({a}–{b}) and sent to the branch in their month within this window (date and time from/to); the driver delivers, then the nurse receives within the «receive» time from arrival.',
+  rl_send_from_day: 'From day', rl_send_from_hour: 'From hour (0–23)', rl_send_to_day: 'To day', rl_send_to_hour: 'To hour (0–23)', rl_send_to_h: 'After this the send is late and procurement is alerted',
+  rl_remind_pct: 'Alert before due (%)', rl_remind_pct_h: 'The stage owner gets a «time left» alert when this share of its time is left (0 = none)',
+  stc_left: '«{s}»: {l} left', stc_over: '«{s}»: {l} late', stc_owner: 'Owner: {r}', stc_due: 'Target: {d}', stc_yours: 'yours',
+  stc_role_doctor: 'Doctor', stc_role_branch: 'Branch manager', stc_role_procurement: 'Procurement', stc_role_driver: 'Driver', stc_role_nurse: 'Nurse',
+  sc_days: '{n}d', sc_hours: '{n}h', sc_mins: '{n}m' });
 Object.assign(I18N.ar, { dt_title: 'حسبة الأطباء — {p}', dt_sub: 'كم ماتيريال وكم مستهلك على كل طبيب من المستلم الصافي. اضغط الكمية لترى الأصناف وأرقام طلباتها، والمبلغ لترى القيم بالضبط. القاعدة: على الطبيب الماتيريال فقط إلا إذا تغيّرت حسبته.',
   dt_material: 'الماتيريال', dt_consumable: 'المستهلك', dt_tools: 'الأدوات والأجهزة', dt_units: 'الكمية', dt_amount: 'المبلغ', dt_charged: 'المحسوب عليه', dt_reqs: '{n} طلب',
   dt_qty_h: 'اعرض الأصناف وأرقام الطلبات', dt_val_h: 'اعرض المبالغ بالضبط', dt_qty_note: '{n} صنف · {u} قطعة صافي مستلم — اضغط رقم الطلب لفتحه', dt_val_note: 'المبلغ = الصافي المستلم (بعد المرتجع اللي استلمه التموين) × سعر الاستلام' });
@@ -12154,9 +12232,16 @@ function dlyLoad() {
 ACT.dlyGo = () => { [['from', 'dlFrom'], ['to', 'dlTo'], ['type', 'dlType'], ['branch', 'dlBranch'], ['doctor', 'dlDoctor'], ['clinic', 'dlClinic'], ['nurse', 'dlNurse'], ['who', 'dlWho']].forEach(x => { const e = $('#' + x[1]); DLY[x[0]] = e ? e.value : ''; }); dlyLoad(); };
 ACT.dlyXlsx = () => {
   const rows = DLY.data ? DLY.data.rows : [];
-  const blob = xlsxBlob(t('dl_title').slice(0, 30), [t('xl_req'), t('xl_date'), t('xl_type'), t('xl_branch'), t('xl_clinic'), t('xl_doctor'), t('xl_nurse'), t('dl_stage'), t('dl_owner'), t('dl_name'), t('dl_start'), t('dl_due'), t('dl_end'), t('dl_took'), t('dl_target'), t('dl_over'), t('dl_state')],
-    rows.map(r => [r.id, fmtDateTime(r.submittedAt), t(r.type === 'طارئ' ? 'type_emergency' : 'type_monthly'), r.branch, r.clinic, r.doctor, r.nurse, dlyStageName(r.stage), dlyRoleName(r.role), r.who, dlyStamp(r.start), dlyStamp(r.due), r.live ? t('dl_live') : dlyStamp(r.end), r.hrs, r.target, r.over, t(r.live ? 'dl_live' : 'dl_done')]),
-    [18, 18, 10, 14, 22, 22, 16, 18, 14, 18, 20, 20, 20, 10, 10, 10, 12]);
+  // 3 أوراق: المراحل الأكثر تأخراً · المسؤولون (للمحاسبة) · كل تأخير بتفاصيله
+  const st = dlyStages().slice().sort((a, b) => b.late - a.late || b.avg - a.avg), who = dlyWho();
+  const blob = xlsxBook([
+    { name: t('dlx_s1'), head: [t('dl_stage'), t('dl_owner'), t('dl_measured'), t('dl_late'), t('dlx_late_pct'), t('dlx_avg_over'), t('dlx_max_over')],
+      rows: st.map(x => [dlyStageName(x.stage), dlyRoleName(x.role), x.measured, x.late, x.measured ? Math.round(x.late / x.measured * 100) + '%' : '—', x.avg, x.max]), widths: [20, 14, 10, 10, 10, 14, 14] },
+    { name: t('dlx_s2'), head: [t('dl_name'), t('dl_owner'), t('dl_count'), t('dl_sum_over'), t('dlx_avg_over'), t('dl_stage')],
+      rows: who.map(x => [x.who, dlyRoleName(x.role), x.n, x.sum, x.n ? Math.round(x.sum / x.n * 10) / 10 : 0, Object.keys(x.stages).map(k => dlyStageName(k) + ' ×' + x.stages[k]).join('، ')]), widths: [22, 14, 10, 14, 14, 40] },
+    { name: t('dlx_s3'), head: [t('xl_req'), t('xl_date'), t('xl_type'), t('xl_branch'), t('xl_clinic'), t('xl_doctor'), t('xl_nurse'), t('dl_stage'), t('dl_owner'), t('dl_name'), t('dl_start'), t('dl_due'), t('dl_end'), t('dl_took'), t('dl_target'), t('dl_over'), t('dl_state')],
+      rows: rows.map(r => [r.id, fmtDateTime(r.submittedAt), t(r.type === 'طارئ' ? 'type_emergency' : 'type_monthly'), r.branch, r.clinic, r.doctor, r.nurse, dlyStageName(r.stage), dlyRoleName(r.role), r.who, dlyStamp(r.start), dlyStamp(r.due), r.live ? t('dl_live') : dlyStamp(r.end), r.hrs, r.target, r.over, t(r.live ? 'dl_live' : 'dl_done')]),
+      widths: [18, 18, 10, 14, 22, 22, 16, 18, 14, 18, 20, 20, 20, 10, 10, 10, 12] }]);
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = 'masarx-delays-' + (DLY.from || 'all') + '_' + (DLY.to || 'all') + (DLY.type ? '-' + (DLY.type === 'طارئ' ? 'emergency' : 'monthly') : '') + '.xlsx';
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
