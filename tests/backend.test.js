@@ -1717,6 +1717,48 @@ test('doctor charge: price locked at receipt — a later catalog price change do
   assert.equal(val(), 220, 'new receipt uses the new price (120 + 100)');
 });
 
+test('transfer open requests from a nurse who left to another nurse: only pending ones move, received stay; logged and visible to the new nurse', () => {
+  const { api, login, gas, ctx } = boot();
+  const ut = gas.ss.getSheetByName('Users'), uh = ut._data[0];
+  const r0 = uh.map(() => ''); r0[uh.indexOf('Name')] = 'هيا'; r0[uh.indexOf('Password')] = '9191'; r0[uh.indexOf('Role')] = 'ممرضة'; r0[uh.indexOf('Clinic')] = 'عيادة الأسنان 1'; ut._data.push(r0);
+  ctx.onEdit({ range: { getSheet: () => ut } });
+  const n = login('سارة', '1111'), a = login('المدير', '1234'), haya = login('هيا', '9191');
+  const mk = q => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'شهري', items: [{ name: 'DENTAL FLOSS', qty: q }] }).id;
+  const done = mk(1);
+  { const t = gas.ss.getSheetByName('Requests'), h = t._data[0]; t._data.find(r => r[h.indexOf('RequestID')] === done)[h.indexOf('Status')] = 'تم الاستلام'; ctx.onEdit({ range: { getSheet: () => t } }); }
+  const open1 = mk(2), open2 = mk(3);
+  const list = api(a, 'getOpenRequestsOf', 'سارة').map(r => r.id).sort();
+  assert.deepEqual(list, [open1, open2].sort(), 'received requests are not listed');
+  throwsCode(() => api(n, 'transferRequests', { from: 'سارة', to: 'هيا', ids: [open1] }), 'ERR_FORBIDDEN');
+  throwsCode(() => api(a, 'transferRequests', { from: 'سارة', to: 'المدير', ids: [open1] }), 'ERR_TRANSFER_ROLE');
+  throwsCode(() => api(a, 'transferRequests', { from: 'سارة', to: 'هيا', ids: [done] }), 'ERR_BAD_TRANSITION');
+  const res = api(a, 'transferRequests', { from: 'سارة', to: 'هيا', ids: [open1, open2] });
+  assert.deepEqual([res.moved.sort(), res.left], [[open1, open2].sort(), []]);
+  assert.deepEqual(api(haya, 'getMyRequests').map(r => r.id).sort(), [open1, open2].sort(), 'the new nurse sees them to complete');
+  assert.ok(api(n, 'getMyRequests', { archive: true }).some(r => r.id === done), 'history stays with the old account');
+  assert.ok(rows(gas, 'Comments').some(c => c.RequestID === open1 && /نُقل الطلب من سارة إلى هيا/.test(c.Message)));
+  const mine = api(haya, 'getMyRequests').find(r => r.id === open1);
+  assert.deepEqual([mine.transferredFrom, mine.transferredBy, !!mine.transferredAt], ['سارة', 'المدير', true], 'the request clearly says it was transferred, from whom and by whom');
+  assert.equal(api(haya, 'getRequestDetail', open1).transferredFrom, 'سارة');
+});
+
+test('minimum order quantity per item: set from the catalog, shown to the nurse, enforced on create and edit', () => {
+  const { api, login } = boot(g => {
+    g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price'], [['PROPHY PASTE', '', '', 60], ['DENTAL FLOSS', '', '', 10]]);
+  });
+  const n = login('سارة', '1111'), p = login('علي', '3333');
+  const it = api(p, 'getCatalogAdmin').items.find(x => x.name === 'DENTAL FLOSS');
+  api(p, 'saveCatalogItem', 'DENTAL FLOSS', Object.assign({}, it, { minQty: 4 }));
+  assert.equal(api(p, 'getCatalogAdmin').items.find(x => x.name === 'DENTAL FLOSS').minQty, 4);
+  assert.equal(api(n, 'getConfig').catalog.find(x => x.name === 'DENTAL FLOSS').minQty, 4, 'the nurse sees the minimum');
+  throwsCode(() => api(n, 'createRequest', { doctor: 'د. نورة', type: 'طارئ', items: [{ name: 'DENTAL FLOSS', qty: 2 }] }), 'ERR_ITEM_MIN:item=DENTAL FLOSS;min=4');
+  const r = api(n, 'createRequest', { doctor: 'د. نورة', type: 'شهري', items: [{ name: 'DENTAL FLOSS', qty: 4 }, { name: 'PROPHY PASTE', qty: 1 }] }).id;
+  throwsCode(() => api(n, 'editRequestItems', r, [{ item: 'DENTAL FLOSS', qty: 3 }]), 'ERR_ITEM_MIN');
+  api(n, 'editRequestItems', r, [{ item: 'DENTAL FLOSS', qty: 0 }]); // الحذف مسموح
+  api(p, 'saveCatalogItem', 'DENTAL FLOSS', Object.assign({}, it, { minQty: 0 }));
+  api(n, 'createRequest', { doctor: 'د. نورة', type: 'شهري', items: [{ name: 'DENTAL FLOSS', qty: 1 }] });
+});
+
 test('monthly limit per item per doctor: 0 = open, monthly requests only, emergency not counted, nurse edits checked too', () => {
   const { api, login } = boot(g => {
     g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price'], [['PROPHY PASTE', '', '', 60], ['DENTAL FLOSS', '', '', 10]]);
@@ -2443,6 +2485,40 @@ test('doctor billing: fixed (clinic) doctors carry their whole clinic, box docto
   assert.equal(b[''].value, 240, 'shared areas are not billed to a doctor');
   assert.equal(st.billing.reduce((s, x) => s + x.value, 0), st.summary.value, 'every riyal counted exactly once');
   assert.ok(!b['د. فهد'], 'his request in another fixed clinic goes to that clinic');
+  // تقرير الطبيب = نفس رقم «الحسبة على الأطباء» (نفس النسبة للطبيب الثابت)
+  const mona = login('منى', '5555');
+  const rk = api(mona, 'getDoctorReport', { doctor: 'د. خالد' });
+  assert.deepEqual([rk.summary.total, rk.rows.length, rk.basis], [b['د. خالد'].value, 2, 'clinic'], 'doctor report matches the billing table');
+  assert.ok(rk.rows.some(r => r.orderedBy === 'د. فهد'), 'shows who ordered a request billed to him');
+  assert.equal(api(mona, 'getDoctorReport', { doctor: 'د. فهد' }).rows.length, 0, 'not billed twice');
+});
+
+test('doctor report: charged on net received (not approval), returns deducted once procurement receives them, material share of the box, pending not charged', () => {
+  const { api, login, gas, ctx } = boot(g => {
+    g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price', 'ItemType'], [['PROPHY PASTE', '', '', 60, 'مستهلك'], ['COMPOSITE A2', '', '', 100, 'ماتيريال']]);
+  });
+  const n = login('سارة', '1111'), f = login('نواف', '7777');
+  api(f, 'setDoctorCharge', 'د. نورة', 'material');
+  const id = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'شهري', items: [{ name: 'COMPOSITE A2', qty: 3 }, { name: 'PROPHY PASTE', qty: 2 }] }).id;
+  const pend = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'طارئ', items: [{ name: 'COMPOSITE A2', qty: 1 }] }).id;
+  // استلام الطلب الأول فقط (المعتمد ليس أساس الحسبة)
+  { const t = gas.ss.getSheetByName('RequestItems'), h = t._data[0];
+    t._data.slice(1).forEach(r => { if (r[h.indexOf('RequestID')] === id) r[h.indexOf('ReceivedQty')] = r[h.indexOf('RequestedQty')]; }); ctx.onEdit({ range: { getSheet: () => t } }); }
+  let r = api(f, 'getDoctorReport', { doctor: 'د. نورة' });
+  const mat = r.types.find(x => x.type === 'ماتيريال'), con = r.types.find(x => x.type === 'مستهلك');
+  assert.deepEqual([r.summary.total, mat.qty, mat.value, mat.charged, con.qty, con.value, con.charged], [300, 3, 300, 300, 2, 120, 0], 'material charged, consumables shown but not charged');
+  assert.deepEqual([mat.valueShare, mat.qtyShare], [71.4, 60], 'material share of the box by value and count');
+  assert.deepEqual([r.pending.length, r.pending[0].id, r.pendingValue], [1, pend, 100], 'approved but not received is listed, not charged');
+  // مرتجع: لا يُخصم حتى يستلمه التموين
+  const rt = gas.ss.getSheetByName('RequestReturns'), rh = rt._data[0], row = rh.map(() => '');
+  row[rh.indexOf('ReturnID')] = 'RET-1'; row[rh.indexOf('RequestID')] = id; row[rh.indexOf('ItemName')] = 'COMPOSITE A2'; row[rh.indexOf('Qty')] = 1; row[rh.indexOf('Status')] = 'pending'; rt._data.push(row);
+  ctx.onEdit({ range: { getSheet: () => rt } });
+  assert.equal(api(f, 'getDoctorReport', { doctor: 'د. نورة' }).summary.total, 300, 'pending return still charged');
+  row[rh.indexOf('Status')] = 'received'; ctx.onEdit({ range: { getSheet: () => rt } });
+  r = api(f, 'getDoctorReport', { doctor: 'د. نورة' });
+  assert.equal(r.summary.total, 200, 'return received by procurement is deducted');
+  const line = r.rows[0].items.find(i => i.item === 'COMPOSITE A2');
+  assert.deepEqual([line.type, line.requestedQty, line.approvedQty, line.receivedQty, line.returnedQty, line.qty], ['ماتيريال', 3, 3, 3, 1, 2]);
 });
 
 test('finance: each doctor\'s spend per branch separately (consumable / material) and the total across branches', () => {
@@ -4799,6 +4875,77 @@ test('driver role is «نقل»: the old «سواق» role and its accounts are 
   assert.equal(rows(gas, 'Roles').filter(r => r.Screen === 'driver').length, 1);
   const nur = login('Nur', '7070');
   assert.deepEqual(api(nur, 'getDriverBoard').tasks, []);
+});
+
+test('procurement reassigns a request to another driver with a reason: logged was X → now Y, the old driver loses it (even after pickup), the new one completes it', () => {
+  const { api, login, gas } = boot();
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const reem = login('ريم', '2222'), p = login('علي', '3333'), adm = login('المدير', '1234');
+  api(adm, 'createUser', { name: 'Nur', password: '7070', role: 'نقل' });
+  api(adm, 'createUser', { name: 'D.Khalid', password: '7171', role: 'نقل' });
+  const nur = login('Nur', '7070'), dk = login('D.Khalid', '7171');
+  const a = api(reem, 'createRequest', { doctor: 'د. سعد', type: 'طارئ', items: [{ name: 'PROPHY PASTE', qty: 2 }] }).id;
+  const other = api(reem, 'createRequest', { doctor: 'د. سعد', type: 'طارئ', items: [{ name: 'PROPHY PASTE', qty: 1 }, { name: 'DENTAL FLOSS', qty: 1 }] }).id;
+  api(p, 'bulkUpdateStatus', [a, other], 'قيد التجهيز');
+  api(p, 'dispatchItems', a, ['PROPHY PASTE'], { owner: 'د. سعد', branch: 'جدة', driver: 'Nur' });
+  api(p, 'dispatchItems', other, ['PROPHY PASTE'], { owner: 'د. سعد', branch: 'جدة', driver: 'Nur' }); // نفس البوكس ونفس السواق
+  const key = a + '#1';
+  assert.equal(api(p, 'getRequests', {}).find(r => r.id === a).transit[0].driver, 'Nur', 'the request card knows its driver');
+  throwsCode(() => api(p, 'reassignShipDriver', { key, driver: 'D.Khalid', reason: '' }), 'ERR_REASON_REQUIRED');
+  throwsCode(() => api(p, 'reassignShipDriver', { key, driver: 'Nur', reason: 'نفس السواق' }), 'ERR_SAME_DRIVER');
+  throwsCode(() => api(nur, 'reassignShipDriver', { key, driver: 'D.Khalid', reason: 'x y z' }), 'ERR_FORBIDDEN');
+  api(nur, 'driverPickup', { key }); // Nur picked it up, then can't continue
+  const bx = api(p, 'reassignShipDriver', { key, driver: 'D.Khalid', reason: 'السيارة تعطلت' });
+  const load = bx.boxes[0].loads.find(l => l.key === key);
+  assert.deepEqual([load.assigned, load.pickedBy], ['D.Khalid', ''], 'now assigned to the new driver, pickup reset');
+  const h = load.history.filter(x => x.action === 'إعادة إسناد')[0];
+  assert.deepEqual([h.from, h.to, h.reason, h.by], ['Nur', 'D.Khalid', 'السيارة تعطلت', 'علي'], 'history: was Nur → now D.Khalid with the reason');
+  assert.deepEqual(api(nur, 'getDriverBoard').tasks.map(x => x.request), [other], 'the old driver keeps his other request — only this one moved');
+  assert.equal(bx.boxes[0].loads.find(l => l.request === other).assigned, 'Nur', 'the other request in the same box is untouched');
+  assert.deepEqual(api(dk, 'getDriverBoard').tasks.map(x => x.request), [a]);
+  throwsCode(() => api(nur, 'driverDeliver', { key, to: 'جدة', photo: PNG }), 'ERR_NOT_PICKED');
+  api(dk, 'driverPickup', { key });
+  api(dk, 'driverDeliver', { key, to: 'جدة', photo: PNG });
+  assert.ok(rows(gas, 'Comments').some(c => c.RequestID === a && /إعادة إسناد التوصيل: كان لـ Nur \(استلمها\) ← صار لـ D\.Khalid — السبب: السيارة تعطلت/.test(c.Message)), 'the request shows the reassignment and reason');
+  throwsCode(() => api(p, 'reassignShipDriver', { key, driver: 'Nur', reason: 'متأخر' }), 'ERR_BOX_DELIVERED');
+});
+
+test('request labels and scanning: short code + QR key, the driver opens exactly that request; other driver / delivered / unknown get a clear answer', () => {
+  const { api, login } = boot();
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const reem = login('ريم', '2222'), p = login('علي', '3333'), adm = login('المدير', '1234');
+  api(adm, 'createUser', { name: 'Nur', password: '7070', role: 'نقل' });
+  api(adm, 'createUser', { name: 'D.Khalid', password: '7171', role: 'نقل' });
+  const nur = login('Nur', '7070'), dk = login('D.Khalid', '7171');
+  const a = api(reem, 'createRequest', { doctor: 'د. سعد', type: 'طارئ', items: [{ name: 'PROPHY PASTE', qty: 2 }] }).id;
+  const b = api(reem, 'createRequest', { doctor: 'د. سعد', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 1 }, { name: 'DENTAL FLOSS', qty: 1 }] }).id;
+  api(p, 'bulkUpdateStatus', [a, b], 'قيد التجهيز');
+  api(p, 'dispatchItems', a, ['PROPHY PASTE'], { owner: 'د. سعد', branch: 'جدة', driver: 'Nur' });
+  api(p, 'dispatchItems', b, ['PROPHY PASTE'], { owner: 'د. سعد', branch: 'جدة', driver: 'D.Khalid' });
+  const code = a.split('-').pop();
+  // التموين: بيانات الملصق وكشف السواق
+  const lab = api(p, 'getShipLabels', { request: a }).list;
+  assert.deepEqual([lab.length, lab[0].code, lab[0].destination, lab[0].driver, lab[0].emergency], [1, code, 'جدة', 'Nur', true]);
+  assert.deepEqual(api(p, 'getShipLabels', { driver: 'Nur' }).list.map(x => x.request), [a], 'driver sheet lists only his requests');
+  throwsCode(() => api(nur, 'getShipLabels', {}), 'ERR_FORBIDDEN');
+  // السواق يمسح ملصقه ← طلبه مباشرة
+  let r = api(nur, 'driverScan', { ship: a + '_1' });
+  assert.deepEqual([r.state, r.task.key, r.task.code, r.task.picked], ['mine', a + '#1', code, false]);
+  assert.equal(api(nur, 'driverScan', { code: code }).state, 'mine', 'typing the big number works too');
+  // ملصق طلب سواق ثاني
+  r = api(nur, 'driverScan', { ship: b + '_1' });
+  assert.deepEqual([r.state, r.driver], ['other', 'D.Khalid'], 'scanning another driver\'s request says whose it is');
+  assert.equal(api(nur, 'driverScan', { ship: 'REQ-000000-999_1' }).state, 'notfound');
+  api(nur, 'driverPickup', { key: a + '#1' });
+  assert.equal(api(nur, 'driverScan', { ship: a + '_1' }).task.picked, true, 'second scan opens the delivery step');
+  api(nur, 'driverDeliver', { key: a + '#1', to: 'جدة', photo: PNG });
+  assert.equal(api(nur, 'driverScan', { ship: a + '_1' }).state, 'delivered', 'scanning a delivered label says it was delivered');
+  const board = api(nur, 'getDriverBoard');
+  assert.deepEqual([board.doneToday, board.done[0].code], [1, code], 'counter: delivered today');
+  // تغيير السواق لا يحتاج ملصق جديد: نفس الملصق يفتح عند الجديد
+  api(p, 'reassignShipDriver', { key: b + '#1', driver: 'Nur', reason: 'خالد مشغول' });
+  assert.equal(api(nur, 'driverScan', { ship: b + '_1' }).state, 'mine', 'same label, new driver');
+  assert.equal(api(dk, 'driverScan', { ship: b + '_1' }).state, 'other');
 });
 
 test('transport is per request, not per box: a box holding several requests shows the driver only the request sent to him', () => {
