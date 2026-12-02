@@ -725,6 +725,7 @@ const API_ = {
   addExtOrderItems:          { screens: ['procurement'], fn: addExtOrderItems_ },
   deleteExtOrder:            { screens: ['procurement'], fn: deleteExtOrder_ },
   extOrderStatus:            { screens: ['procurement'], fn: extOrderStatus_ },
+  extOrderQuick:             { screens: ['procurement'], fn: extOrderQuick_ },
   extOrderRfq:               { screens: ['procurement'], fn: extOrderRfq_ },
   adminRestoreRequest:       { screens: ['admin'], fn: adminRestoreRequest_ },
   getDeletedRequests:        { screens: ['admin'], fn: getDeletedRequests_ },
@@ -5236,6 +5237,7 @@ function bulkUpdateStatus_(user, requestIds, newStatus, boxes) {
       const row = t.rows.filter(function (r) { return str_(r.RequestID) === id; })[0];
       if (!row) { result.skipped.push({ id: id, reason: 'ERR_NOT_FOUND' }); return; }
       const cur = str_(row.Status) || ST.NEW;
+      if (newStatus === ST.VENDOR_WAIT && !EXT_BYPASS_ && !Object.keys(extCovered_(id)).length) { result.skipped.push({ id: id, from: cur, reason: 'ERR_NEED_EXT_ORDER' }); return; }
       const why = transitionError_(row, newStatus);
       if (why) { result.skipped.push({ id: id, from: cur, reason: why }); return; }
       if (newStatus === ST.SENT && boxes[id]) {
@@ -5350,6 +5352,10 @@ function setItemsStatus_(user, requestId, items, status, reason) {
   if (status && ITEM_ST.indexOf(status) === -1) throw new Error('ERR_BAD_STATUS');
   items = (Array.isArray(items) ? items : [items]).map(str_).filter(String);
   if (!items.length) throw new Error('ERR_NO_ITEMS');
+  if (status === ST.VENDOR_WAIT && !EXT_BYPASS_) {
+    const cov = extCovered_(requestId), miss = items.filter(function (n) { return !cov[n]; });
+    if (miss.length) throw new Error('ERR_NEED_EXT_ORDER:req=' + str_(requestId) + ';items=' + miss.join('|'));
+  }
   withLock_(function () {
     resetMemo_();
     const f = findRequest_(requestId);
@@ -6033,7 +6039,48 @@ function saveExtOrder_(user, o) {
     eoWriteItems_(id, list);
     logAction_('', 'طلبية خارجية ' + id + ' (' + supplier + '): ' + list.length + ' صنف', user.name);
   });
+  o.savedId = id;
   return getExtOrders_(user);
+}
+/**
+ * «بانتظار المندوب» لا تُوضع إلا لصنف عليه طلبية خارجية مكتملة: المورد + رقم التواصل + الأصناف + موعد الوصول (أُرسلت للمندوب).
+ * يرجع أسماء أصناف الطلب المغطّاة بطلبية كهذه.
+ */
+let EXT_BYPASS_ = false;
+function extCovered_(requestId) {
+  const ok = {}, out = {};
+  read_('ExtOrders').rows.forEach(function (o) { if (str_(o.Status) === EO_ST.SENT && str_(o.Contact) && str_(o.ExpectedAt) && str_(o.Supplier)) ok[str_(o.OrderID)] = true; });
+  read_('ExtOrderItems').rows.forEach(function (x) { if (ok[str_(x.OrderID)] && str_(x.RequestID) === str_(requestId)) out[str_(x.ItemName)] = true; });
+  return out;
+}
+/** نافذة واحدة: تسجيل الطلبية الخارجية كاملة (أو الإضافة لطلبية مفتوحة) ← أُرسلت بموعدها ← حالة الأصناف «بانتظار المندوب» تلقائياً */
+function extOrderQuick_(user, p) {
+  p = p || {};
+  const reqId = str_(p.requestId), list = eoItems_((p.items || []).map(function (x) { return { requestId: reqId, item: x.item, qty: x.qty, note: x.note }; }));
+  if (!reqId || !list.length) throw new Error('ERR_REQUIRED');
+  const orderId = str_(p.orderId), contact = clean_(p.contact, 160), exp = str_(p.expected);
+  let id = orderId;
+  if (orderId) {
+    const cur = getExtOrders_(user).orders.filter(function (x) { return x.id === orderId; })[0];
+    if (!cur || [EO_ST.DRAFT, EO_ST.SENT].indexOf(cur.status) === -1) throw new Error('ERR_NOT_FOUND');
+    if (!cur.contact && !contact) throw new Error('ERR_CONTACT_REQUIRED');
+    addExtOrderItems_(user, orderId, '', list);
+    if (contact && !cur.contact) saveExtOrder_(user, { id: orderId, supplier: cur.supplier, contact: contact, notes: cur.notes, items: getExtOrders_(user).orders.filter(function (x) { return x.id === orderId; })[0].items });
+    if (cur.status !== EO_ST.SENT || exp) extOrderStatus_(user, orderId, 'sent', exp || cur.expected);
+  } else {
+    if (!clean_(p.supplier, 120)) throw new Error('ERR_SUPPLIER_REQUIRED');
+    if (contact.replace(/\D/g, '').length < 7) throw new Error('ERR_CONTACT_REQUIRED');
+    if (!parseDay_(exp)) throw new Error('ERR_EXPECTED_DATE');
+    const o = { supplier: p.supplier, contact: contact, notes: p.notes, items: list };
+    saveExtOrder_(user, o); id = o.savedId;
+    extOrderStatus_(user, id, 'sent', exp);
+  }
+  EXT_BYPASS_ = true;
+  try {
+    setItemsStatus_(user, reqId, list.map(function (x) { return x.item; }), ST.VENDOR_WAIT);
+    if (p.setRequest) bulkUpdateStatus_(user, [reqId], ST.VENDOR_WAIT);
+  } finally { EXT_BYPASS_ = false; }
+  return { orderId: id, orders: getExtOrders_(user) };
 }
 /** من بطاقة الطلب: إضافة أصناف لطلبية موجودة لنفس المورد (أو طلبية جديدة) — نفس الصنف من نفس الطلب تُجمع كميته */
 function addExtOrderItems_(user, orderId, supplier, items) {

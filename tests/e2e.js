@@ -1255,8 +1255,19 @@ function log(msg) { console.log('  ✔ ' + msg); }
   const openSt = () => page.evaluate(id => document.querySelectorAll('#exp-' + id + ' details.it-st').forEach(d => { d.open = true; }), stId);
   await openSt();
   await page.selectOption('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]', 'بانتظار المندوب');
-  expect(await toastHas(page, 'حُدّثت حالة 1 صنف'), 'procurement sets a status for one item inside the request');
-  await page.waitForTimeout(300);
+  // بدون طلبية خارجية مكتملة: تنفتح نافذة تسجيلها مباشرة، وبعد الحفظ تتحدث الحالة
+  await page.waitForSelector('.modal #eqOk:not([disabled])');
+  expect((await page.textContent('.modal .alert')).includes('لا يمكن وضع «بانتظار المندوب»') && await page.isChecked('.modal .eq-pick[value="DENTAL FLOSS"]') && !(await page.isChecked('.modal .eq-pick[value="PROPHY PASTE"]')),
+    '«Awaiting supplier» without an external order opens the order window with that item');
+  await page.click('.modal #eqOk');
+  expect((await page.textContent('.modal #eqErr')).includes('المورد') || (await page.textContent('.modal #eqErr')).length > 0, 'supplier, phone and date are required');
+  await page.fill('.modal #eqSup', 'مؤسسة الاختبار');
+  await page.fill('.modal #eqCon', '0501234567');
+  await page.fill('.modal #eqExp', new Date(Date.now() + 4 * 864e5).toISOString().slice(0, 10));
+  await shot(page, 'ext-order-quick');
+  await page.click('.modal #eqOk');
+  expect(await toastHas(page, 'سُجّلت الطلبية الخارجية'), 'order recorded and the item status updated automatically');
+  await page.waitForFunction(id => (document.querySelector('#exp-' + id + ' .item-st[data-item="DENTAL FLOSS"]') || {}).value === 'بانتظار المندوب', stId, { timeout: 15000 });
   expect(await page.inputValue('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]') === 'بانتظار المندوب' && await page.inputValue('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]') === '', 'each item keeps its own status');
   await openSt();
   await page.selectOption('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]', 'قيد التجهيز');
