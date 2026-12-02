@@ -1487,7 +1487,7 @@ function log(msg) { console.log('  ✔ ' + msg); }
   await page.selectOption('#fnCharges .ch-sel[data-doc="د. نورة"]', 'all');
   await shot(page, 'finance-doctor-charges');
   // الحسبة الافتراضية صارت الماتيريال فقط: نحدّث الصفحة بعد جعل حسبة الطبيب «الكل» ليظهر صرفه حسب الفرع
-  await page.evaluate(() => { const d = __gas.dump('Doctors'); return d.length; });
+  await page.evaluate(async () => { for (const d of (FN.charges || [])) if (d.charge !== 'all') await call('setDoctorCharge', d.name, 'all'); });
   await openView(page, 'finance');
   // صرف كل طبيب حسب الفرع + الإجمالي، مع تصدير
   await page.waitForSelector('#fnDocBranch .db-table');
