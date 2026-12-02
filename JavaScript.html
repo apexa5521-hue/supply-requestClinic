@@ -3525,7 +3525,9 @@ function renderProcList(animate) {
   $('#procChips').innerHTML = chipsHtml(PROC_GROUPS, S.proc.group, 'procGroup', groupCounts(PROC_GROUPS, procFiltered(true)));
   const dw = $('#procDocW'); if (dw) dw.innerHTML = doctorSelect(S.proc.list, S.proc.doctor, 'procDoctor');
   const hint = $('#procHint');
-  if (hint) hint.innerHTML = S.proc.group === 'review' ? '<div class="alert info" style="margin:0 0 12px"><span class="alert-ic">' + icon('info') + '</span><span>' + esc(t('proc_review_hint')) + '</span></div>' : '';
+  if (hint) hint.innerHTML = S.proc.group === 'review' ? '<div class="alert info" style="margin:0 0 12px"><span class="alert-ic">' + icon('info') + '</span><span>' + esc(t('proc_review_hint')) + '</span></div>'
+    : S.proc.group === 'extwait' ? '<div class="alert info ew-bar" style="margin:0 0 12px"><span class="alert-ic">' + icon('clock') + '</span><span>' + esc(t('ew_hint')) + '</span>' +
+      '<button class="btn btn-primary btn-sm" data-act="ewXlsx">' + icon('file', 'i-sm') + esc(t('ew_export')) + '</button></div>' : '';
   const list = procFiltered();
   $('#procCount').textContent = list.length + ' / ' + S.proc.list.length;
   if (!S.proc.list.length) box.innerHTML = emptyState('inbox', t('no_requests'), t('no_requests_sub'));
@@ -3740,13 +3742,19 @@ function procItemsHtml(r) {
   const open = data.items.filter(it => it.remainingQty > 0);
   const rid = esc(r.id);
   const crOpen = crCan(r) && open.some(it => !it.replaced) && data.items.some(it => (it.sentQty || 0) > 0);
-  return shipSummary(data.items, data.shipments, r) +
+  // تبويب «بانتظار المورد الخارجي»: داخل الطلب الأصناف اللي تنتظر المورد فقط (المرسلة تختفي) — مع «عرض الكل»
+  const ewOnly = S.proc.group === 'extwait' && r.extWait && !(S.proc.ewAll || {})[r.id];
+  const ewSet = ewOnly ? new Set(r.extWait.items) : null;
+  const shown = ewOnly ? data.items.filter(it => ewSet.has(it.item) && (it.remainingQty || 0) > 0) : data.items;
+  const ewNote = S.proc.group === 'extwait' && r.extWait ? '<div class="hint ew-note">' + icon('clock', 'i-sm') + ' ' + esc(ewOnly ? t('ew_only', { n: shown.length, m: data.items.length }) : t('ew_all_on')) +
+    ' <button type="button" class="link-btn" data-act="ewToggle" data-id="' + rid + '">' + esc(t(ewOnly ? 'ew_show_all' : 'ew_show_wait')) + '</button></div>' : '';
+  return ewNote + (ewOnly ? '' : shipSummary(data.items, data.shipments, r)) +
     (crOpen ? '<div class="cr-bar"><button type="button" class="btn btn-sm btn-ghost link-danger" data-act="crOpen" data-id="' + rid + '">' + icon('x', 'i-sm') + esc(t('cr_btn')) + '</button><span class="hint">' + esc(t('cr_bar_hint')) + '</span></div>' : '') +
     '<div class="table-wrap"><table class="table dsp-table"><thead><tr>' +
       (canPick ? '<th style="width:36px">' + (open.length ? '<input type="checkbox" class="check" data-change="dspAll" data-id="' + rid + '" title="' + esc(t('select_remaining')) + '" aria-label="' + esc(t('select_remaining')) + '">' : '') + '</th>' : '') +
       '<th>' + esc(t('items')) + '</th><th class="num">' + esc(t('requested')) + '</th><th class="num">' + esc(t('approved')) + '</th><th>' + esc(t('item_status')) + '</th><th>' + esc(t('sent_progress')) + '</th>' +
       (canDispatch ? '<th class="num">' + esc(t('this_shipment')) + '</th>' : '') + '<th style="width:44px"></th></tr></thead><tbody>' +
-    data.items.map(it => {
+    shown.map(it => {
       // الصنف الذي حلّ محله بديل معتمد: مقفل ويظهر مشطوباً (الإرسال من سطر البديل)
       const appr = it.replaced ? it.target : it.approvedQty === '' || it.approvedQty === null ? it.requestedQty : it.approvedQty;
       const left = it.remainingQty || 0, sent = it.sentQty || 0, tgt = it.target || 0;
@@ -3782,6 +3790,23 @@ function procItemsHtml(r) {
       (!editable ? '<span class="hint">' + icon('lock', 'i-sm') + ' ' + esc(t(r.doctorApproved ? 'qty_by_doctor' : 'approval_locked')) + '</span>' : '') +
     '</div>';
 }
+ACT.ewToggle = el => {
+  const id = el.dataset.id; S.proc.ewAll = S.proc.ewAll || {}; S.proc.ewAll[id] = !S.proc.ewAll[id];
+  const exp = document.getElementById('exp-' + id), r = S.proc.list.find(x => x.id === id);
+  if (exp && r) procRedrawItems(exp, r);
+};
+/* تصدير الأصناف المنتظرة من المورد فقط (المرسل من نفس الطلب لا يظهر) — لمتابعة المندوب */
+ACT.ewXlsx = () => {
+  const list = procFiltered().filter(r => r.extWait && (r.extWait.lines || []).length);
+  const rows = [];
+  list.forEach(r => r.extWait.lines.forEach(l => rows.push([r.id, ymdOf(r.submittedAt || r.date), t(r.type === 'طارئ' ? 'type_emergency' : 'type_monthly'), r.branch || '', r.clinic || '', docLabel(r), r.nurse || '',
+    l.item, l.remaining, l.target, l.sent, l.supplier || '', (l.orders || []).join('، '), l.expected || '', l.expected && l.expected < todayStr() ? t('ew_late') : ''])));
+  if (!rows.length) { toast(t('no_match'), 'warning'); return; }
+  const blob = xlsxBlob(t('stg_extwait').slice(0, 30), [t('xl_req'), t('xl_date'), t('xl_type'), t('xl_branch'), t('xl_clinic'), t('xl_doctor'), t('xl_nurse'), t('items'), t('ew_left'), t('approved'), t('ds_sent'), t('ew_supplier'), t('ew_order'), t('ew_expected'), t('ew_state')],
+    rows, [18, 12, 10, 14, 22, 22, 16, 34, 10, 9, 9, 22, 14, 12, 10]);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'awaiting-supplier-items-' + todayStr() + '.xlsx';
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+};
 function loadProcItems(id, silent) {
   return call('getRequestItemsFull', id).then(data => {
     S.proc.items[id] = data;
@@ -11793,6 +11818,12 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { ew_hint: 'داخل كل طلب تظهر الأصناف اللي تنتظر المورد فقط — والتصدير يطلّعها هي بس (المرسل من نفس الطلب ما يدخل).', ew_export: 'تصدير الأصناف بانتظار المورد',
+  ew_only: 'يظهر {n} صنف بانتظار المورد من أصل {m} في الطلب', ew_all_on: 'تعرض كل أصناف الطلب', ew_show_all: 'عرض كل الأصناف', ew_show_wait: 'المنتظرة فقط',
+  ew_left: 'المتبقي', ew_supplier: 'المورد', ew_order: 'الطلبية الخارجية', ew_expected: 'الوصول المتوقع', ew_state: 'ملاحظة', ew_late: 'متأخر' });
+Object.assign(I18N.en, { ew_hint: 'Each request shows only the items waiting for the supplier — and the export lists only those (items already sent are left out).', ew_export: 'Export items awaiting supplier',
+  ew_only: '{n} of {m} items are awaiting the supplier', ew_all_on: 'Showing all items of the request', ew_show_all: 'Show all items', ew_show_wait: 'Waiting only',
+  ew_left: 'Remaining', ew_supplier: 'Supplier', ew_order: 'External order', ew_expected: 'Expected', ew_state: 'Note', ew_late: 'Late' });
 Object.assign(I18N.ar, { dlx_s1: 'المراحل الأكثر تأخراً', dlx_s2: 'المسؤولون عن التأخير', dlx_s3: 'كل التأخيرات', dlx_late_pct: 'نسبة التأخر', dlx_avg_over: 'متوسط التأخر (ساعة)', dlx_max_over: 'أطول تأخر (ساعة)' });
 Object.assign(I18N.en, { dlx_s1: 'Most delayed stages', dlx_s2: 'Who is responsible', dlx_s3: 'All delays', dlx_late_pct: 'Late %', dlx_avg_over: 'Avg overdue (h)', dlx_max_over: 'Longest overdue (h)' });
 Object.assign(I18N.ar, { pb_note: 'الطلب الشهري يُحسب في «شهر الطلب»: يُرفع مسبقاً من يوم {a} (النافذة {a}–{b}) فيُحسب للشهر التالي — مثلاً طلب 15 يناير = طلب فبراير. الطارئ مفتوح ويُحسب في شهر رفعه، ويظهر منفصلاً.',

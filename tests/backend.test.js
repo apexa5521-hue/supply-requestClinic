@@ -4009,9 +4009,14 @@ test('external orders: pick items from a request, group by supplier, RFQ snapsho
   // تصنيف «بانتظار المورد الخارجي»: الطلب كله يُعلَّم ولو صنف واحد منه في طلبية لم تصل
   const ew = tok => (api(tok, 'getRequests', {}).find(x => x.id === id) || {}).extWait;
   assert.deepEqual([ew(p).items, ew(p).suppliers, ew(p).expected], [['PROPHY PASTE'], ['مؤسسة النهدي'], today], 'request flagged as awaiting the external supplier');
+  assert.deepEqual(ew(p).lines.map(l => [l.item, l.remaining, l.supplier, l.expected]), [['PROPHY PASTE', 20, 'مؤسسة النهدي', today]], 'only the waiting item, with what is left to send');
   assert.deepEqual([ew(login('فيصل', '6666')).items, ew(login('فيصل', '6666')).suppliers], [['PROPHY PASTE'], []], 'management sees the flag without supplier names');
   const other = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'طارئ', items: [{ name: 'DENTAL FLOSS', qty: 1 }] }).id;
   assert.equal(ew.call(null, p) && (api(p, 'getRequests', {}).find(x => x.id === other) || {}).extWait, undefined, 'a request with nothing at the supplier is not flagged');
+  // صنف انرسل كامل من نفس الطلب ما يظهر بين المنتظرة
+  api(p, 'bulkUpdateStatus', [id], 'قيد التجهيز');
+  api(p, 'dispatchItems', id, ['PROPHY PASTE']);
+  assert.equal((api(p, 'getRequests', {}).find(x => x.id === id) || {}).extWait, undefined, 'sent in full → no longer awaiting the supplier');
   // reminder on the expected day — once a day
   gas.mails.length = 0;
   assert.equal(ctx.extOrderReminders_(Date.now()), 1);

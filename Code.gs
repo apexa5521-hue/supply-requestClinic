@@ -4102,19 +4102,31 @@ function markExtWait_(list, showSupplier) {
   if (!Object.keys(live).length) return;
   const open = {};
   read_('ExtOrders').rows.forEach(function (o) { const st = str_(o.Status) || EO_ST.DRAFT; if (str_(o.OrderID) && (st === EO_ST.DRAFT || st === EO_ST.SENT)) open[str_(o.OrderID)] = { id: str_(o.OrderID), supplier: str_(o.Supplier), sent: st === EO_ST.SENT, expected: str_(o.ExpectedAt) ? ymdStr_(o.ExpectedAt) : '' }; });
+  // المتبقي لكل صنف = المستهدف − المرسل فعلاً: الصنف اللي انرسل كامل ما يظهر في «بانتظار المورد»
+  const sent = {}, target = {}, names = {};
+  read_('ShipmentItems').rows.forEach(function (x) { const id = str_(x.RequestID); if (!live[id]) return; const k = id + '|' + str_(x.ItemName); sent[k] = (sent[k] || 0) + Math.max(0, (num_(x.Qty) || 0) - Math.max(0, num_(x.ShortQty) || 0)); });
+  read_('RequestItems').rows.forEach(function (x) { const id = str_(x.RequestID); if (!live[id]) return; const k = id + '|' + str_(x.ItemName); target[k] = targetQty_(x); (names[id] = names[id] || []).push(str_(x.ItemName)); });
+  const left = function (id, n) { const k = id + '|' + n; return Math.max(0, (target[k] || 0) - (sent[k] || 0)); };
   const w = {};
-  const hit = function (id) { return (w[id] = w[id] || { items: {}, orders: {} }); };
-  read_('ExtOrderItems').rows.forEach(function (x) {
-    const o = open[str_(x.OrderID)], id = str_(x.RequestID);
-    if (o && live[id]) { const h = hit(id); h.items[str_(x.ItemName)] = 1; h.orders[o.id] = o; }
-  });
-  read_('RequestItems').rows.forEach(function (x) { const id = str_(x.RequestID); if (live[id] && str_(x.ItemStatus) === ST.VENDOR_WAIT) hit(id).items[str_(x.ItemName)] = 1; });
+  const line = function (id, n, o) {
+    if (!left(id, n)) return;
+    const h = w[id] || (w[id] = {}), l = h[n] || (h[n] = { item: n, remaining: left(id, n), sent: sent[id + '|' + n] || 0, target: target[id + '|' + n] || 0, orders: [] });
+    if (o && l.orders.indexOf(o) === -1) l.orders.push(o);
+  };
+  read_('ExtOrderItems').rows.forEach(function (x) { const o = open[str_(x.OrderID)], id = str_(x.RequestID); if (o && live[id]) line(id, str_(x.ItemName), o); });
+  read_('RequestItems').rows.forEach(function (x) { const id = str_(x.RequestID); if (live[id] && str_(x.ItemStatus) === ST.VENDOR_WAIT) line(id, str_(x.ItemName), null); });
   Object.keys(live).forEach(function (id) {
-    if (live[id].status === ST.VENDOR_WAIT) hit(id);
+    if (live[id].status === ST.VENDOR_WAIT && !w[id]) (names[id] || []).forEach(function (n) { line(id, n, null); }); // الطلب كله «بانتظار المندوب»
     if (!w[id]) return;
-    const os = Object.keys(w[id].orders).map(function (k) { return w[id].orders[k]; });
-    live[id].extWait = { items: Object.keys(w[id].items), orders: showSupplier ? os.map(function (o) { return o.id; }) : [], suppliers: showSupplier ? os.map(function (o) { return o.supplier; }).filter(String) : [],
-      expected: os.map(function (o) { return o.expected; }).filter(String).sort()[0] || '' };
+    const lines = Object.keys(w[id]).map(function (n) {
+      const l = w[id][n], o = l.orders;
+      return { item: n, remaining: l.remaining, sent: l.sent, target: l.target, orders: showSupplier ? o.map(function (x) { return x.id; }) : [],
+        supplier: showSupplier ? o.map(function (x) { return x.supplier; }).filter(String).join('، ') : '', expected: o.map(function (x) { return x.expected; }).filter(String).sort()[0] || '' };
+    });
+    const os = []; lines.forEach(function (l) { l.orders.forEach(function (x) { if (os.indexOf(x) === -1) os.push(x); }); });
+    live[id].extWait = { items: lines.map(function (l) { return l.item; }), lines: lines, orders: os,
+      suppliers: showSupplier ? lines.map(function (l) { return l.supplier; }).filter(String).filter(function (v, i, a) { return a.indexOf(v) === i; }) : [],
+      expected: lines.map(function (l) { return l.expected; }).filter(String).sort()[0] || '' };
   });
 }
 function getMyRequests_(user, opts) { return withStageNow_(queryRequests_(withArchive_({ nurse: user.name }, opts))); }
