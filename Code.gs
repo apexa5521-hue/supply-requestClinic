@@ -29,13 +29,13 @@ const SCHEMA = {
   // Department: أسنان / جلدية (فارغ = مشترك يظهر للقسمين) · ItemType: مستهلك أو ماتيريال (Category يبقى لتصنيف الصنف)
   ItemsCatalog: ['ItemName', 'CommercialName', 'Category', 'Price', 'Ownership', 'Serialized', 'Department', 'ItemType',
                  'AliasOf', 'FreeStatus', 'FreeBy', 'FreeAt', 'FreeNote',
-                 'Exempt', 'MonthlyLimit'], // MonthlyLimit: أقصى كمية للصنف في الطلبات الشهرية لكل طبيب في الشهر (0 أو فارغ = مفتوح) · Exempt = نعم: مستهلك مستثنى — يُطلب كطارئ أكثر من مرة دون أن يُحسب من حد الطوارئ · الصنف الحر: مراجعة التموين، والاسم البديل (AliasOf) لصنف موجود
+                 'Exempt', 'MonthlyLimit', 'MinQty'], // MinQty: أقل كمية تُطلب من الصنف في الطلب الواحد (0 أو فارغ = 1) // MonthlyLimit: أقصى كمية للصنف في الطلبات الشهرية لكل طبيب في الشهر (0 أو فارغ = مفتوح) · Exempt = نعم: مستهلك مستثنى — يُطلب كطارئ أكثر من مرة دون أن يُحسب من حد الطوارئ · الصنف الحر: مراجعة التموين، والاسم البديل (AliasOf) لصنف موجود
   Requests:     ['RequestID', 'Date', 'Clinic', 'Doctor', 'Nurse', 'Type', 'Status',
                  'SubmittedAt', 'SentAt', 'ReceivedAt', 'ReceiverName', 'SignatureURL',
                  'PrepAt', 'VendorWaitAt', 'VendorReceivedAt', 'ReviewAt', 'ReviewedAt',
                  'RejectionReason', 'ReceiptURL', 'Branch', 'ApprovedAt', 'ClientKey', 'Department', 'Backdated',
                  'CancelReason', 'CancelledAt', 'CancelledBy', 'Approver',
-                 'Exempt', 'Flow', 'DuplicateOf'], // DuplicateOf: أُلغي لأنه مكرر والمتبقي يُرسل من هذا الطلب · Flow: مسار الطلب كما كان وقت رفعه (من «مسارات الطلبات») · Exempt = نعم: طارئ كل أصنافه «مستهلك مستثنى» — لا يُحسب من حد الطوارئ // Approver: «مدير الفرع» لطلبات الهاوس كيبر (فارغ = الطبيب)
+                 'Exempt', 'Flow', 'DuplicateOf', 'TransferredFrom', 'TransferredAt', 'TransferredBy'], // Transferred*: نُقل من حساب (ممرضة غادرت) لحساب يكمّله // DuplicateOf: أُلغي لأنه مكرر والمتبقي يُرسل من هذا الطلب · Flow: مسار الطلب كما كان وقت رفعه (من «مسارات الطلبات») · Exempt = نعم: طارئ كل أصنافه «مستهلك مستثنى» — لا يُحسب من حد الطوارئ // Approver: «مدير الفرع» لطلبات الهاوس كيبر (فارغ = الطبيب)
   // ItemStatus: حالة الصنف داخل الطلبية (قيد التجهيز / بانتظار المندوب / استلم المندوب) قبل إرساله
   RequestItems: ['RequestID', 'ItemName', 'RequestedQty', 'ApprovedQty', 'ReceivedQty', 'DispatchedAt', 'DispatchBatch', 'ItemStatus', 'ItemStatusAt', 'ItemStatusBy',
                  'SubstituteOf', 'SubStatus', 'SubNote', 'SubBy', 'SubAt', // البديل: سطر جديد يشير لاسم الصنف الأصلي
@@ -85,7 +85,7 @@ const SCHEMA = {
   // عُهدة العيادة: المعيار لكل عيادة، القطع المصروفة (بالرقم التسلسلي)، وبلاغات الأدوات
   // البوكسات: بوكس ثابت لكل طبيب (أو عيادة لمستهلكات العيادة) عليه QR برمز سري؛ وسجل كل حركة بالصورة
   Boxes:        ['BoxID', 'Owner', 'Branch', 'Token', 'Location', 'Status', 'Loads', 'Destination', 'LoadedAt', 'UpdatedAt', 'UpdatedBy', 'Photo', 'Notes', 'Driver', 'PickedBy', 'PickedAt'],
-  BoxMoves:     ['Timestamp', 'BoxID', 'Owner', 'From', 'To', 'Action', 'By', 'Photo', 'RequestID', 'Batch', 'ClientKey', 'Driver', 'Spot'], // Driver: السواق المسند للشحنة · Spot: مكان التسليم بالضبط
+  BoxMoves:     ['Timestamp', 'BoxID', 'Owner', 'From', 'To', 'Action', 'By', 'Photo', 'RequestID', 'Batch', 'ClientKey', 'Driver', 'Spot', 'Note'], // Note: سبب إعادة الإسناد · Driver: السواق المسند للشحنة · Spot: مكان التسليم بالضبط
   ClinicStandards: ['Clinic', 'Item', 'StandardQty', 'UpdatedBy', 'UpdatedAt'],
   // Doctor: الطبيب المصروفة عليه العهدة (فارغ = على العيادة) · RequestID: «REQ-…#الشحنة» إن صُرفت من طلب طبيب
   Assets:       ['AssetID', 'Item', 'Serial', 'Clinic', 'Branch', 'Qty', 'Status', 'IssuedAt', 'IssuedBy', 'Cost', 'TicketID', 'Notes', 'UpdatedAt', 'UpdatedBy', 'Doctor', 'RequestID'],
@@ -800,6 +800,8 @@ const API_ = {
   previewDoctorLink:         { screens: [], perm: 'users', fn: previewDoctorLink_ },
   createUser:                { screens: [], perm: 'users', fn: createUser_ },
   updateUser:                { screens: [], perm: 'users', fn: updateUser_ },
+  getOpenRequestsOf:         { screens: [], perm: 'users', fn: getOpenRequestsOf_ },
+  transferRequests:          { screens: [], perm: 'users', fn: transferRequests_ },
   deleteUser:                { screens: [], perm: 'users', fn: deleteUser_ },
   getRoles:                  { screens: [], perm: 'users', fn: function () { return getRoles_(); } },
   getMonitor:                { screens: [], perm: 'monitor', fn: getMonitor_ },
@@ -849,6 +851,9 @@ const API_ = {
   getDriverBoard:            { screens: ['driver'], fn: getDriverBoard_ },
   driverPickup:              { screens: ['driver'], fn: driverPickup_ },
   driverDeliver:             { screens: ['driver'], fn: driverDeliver_ },
+  reassignShipDriver:        { screens: ['procurement'], fn: reassignShipDriver_ },
+  driverScan:                { screens: ['driver'], fn: driverScan_ },
+  getShipLabels:             { screens: ['procurement'], fn: getShipLabels_ },
   saveDrivers:               { screens: ['procurement'], fn: saveDrivers_ },
   addBox:                    { screens: ['procurement'], fn: addBox_ },
   backfillBoxes:             { screens: ['procurement'], fn: backfillBoxes_ },
@@ -1648,9 +1653,32 @@ function ensureDriverRole_() {
  * مهام النقل لكل شحنة (طلب#شحنة) — البوكس داخلي للتموين فقط، السواق يرى الطلب نفسه:
  * المحمّلة في بوكس، لم تصل الفرع، ولم تُستلم، والطلب غير ملغي/مستلم. السواق المسند = المختار عند الإرسال (أو توزيع البوكس من التموين)
  */
+const SHIP_REASSIGN_ = 'إعادة إسناد';
+/** السواق المسند لكل شحنة (آخر توزيع أو إعادة إسناد) + سجل الإسناد بالترتيب: { key: { driver, history:[{at,by,from,to,reason}] } } */
+function shipAssignIndex_() {
+  if (MEMO_.sasg) return MEMO_.sasg;
+  const out = {};
+  read_('BoxMoves').rows.forEach(function (m) {
+    const a = str_(m.Action);
+    if (!str_(m.RequestID) || (a !== 'توزيع على السواق' && a !== SHIP_REASSIGN_)) return;
+    if (a === 'توزيع على السواق' && !str_(m.Driver)) return;
+    const k = str_(m.RequestID) + '#' + Number(m.Batch), x = out[k] || (out[k] = { driver: '', history: [] });
+    x.history.push({ at: m.Timestamp, by: str_(m.By).split(' ← ')[0], from: x.driver, to: str_(m.Driver), reason: str_(m.Note), action: a });
+    x.driver = str_(m.Driver);
+  });
+  return (MEMO_.sasg = out);
+}
+/** رقم قصير كبير للملصق: آخر جزء من رقم الطلب (001) + رقم الشحنة إن وُجدت أكثر من واحدة (001/2) */
+function shipCode_(request, batch) { const p = str_(request).split('-'); return p[p.length - 1] + (Number(batch) > 1 ? '/' + Number(batch) : ''); }
+/** مفتاح الشحنة من الملصق: «REQ-…-001_2» أو «REQ-…-001#2» أو رقم الطلب وحده (الشحنة 1) */
+function shipKeyOf_(v) {
+  v = str_(v).replace(/\s+/g, '');
+  const m = /^(.+?)[_#](\d+)$/.exec(v);
+  return m ? m[1] + '#' + Number(m[2]) : v ? v + '#1' : '';
+}
 function shipTasks_() {
-  const dl = deliveriesIndex_(), pk = pickupsIndex_(), asg = {};
-  read_('BoxMoves').rows.forEach(function (m) { if (str_(m.Action) === 'توزيع على السواق' && str_(m.RequestID) && str_(m.Driver)) asg[str_(m.RequestID) + '#' + Number(m.Batch)] = str_(m.Driver); });
+  const dl = deliveriesIndex_(), pk = pickupsIndex_(), ai = shipAssignIndex_(), asg = {};
+  Object.keys(ai).forEach(function (k) { if (ai[k].history.length) asg[k] = ai[k].driver; });
   const reqs = {};
   read_('Requests').rows.forEach(function (r) { reqs[str_(r.RequestID)] = r; });
   const out = [], seen = {};
@@ -1664,7 +1692,8 @@ function shipTasks_() {
       seen[key] = true;
       const p = pk[key];
       out.push({ key: key, request: id, batch: batch, box: b.id, owner: b.owner, destination: b.destination || reqBranch_(r) || b.branch, clinic: str_(r.Clinic), nurse: str_(r.Nurse),
-        type: str_(r.Type), assigned: asg[key] || b.driver || '', pickedBy: p ? p.by : '', pickedAt: p ? p.at : '', loadedAt: b.loadedAt });
+        type: str_(r.Type), assigned: key in asg ? asg[key] : b.driver || '', pickedBy: p ? p.by : '', pickedAt: p ? p.at : '', loadedAt: b.loadedAt, code: shipCode_(id, batch),
+        history: ai[key] ? ai[key].history : [] });
     });
   });
   return out;
@@ -1672,13 +1701,37 @@ function shipTasks_() {
 function getDriverBoard_(user) {
   const me = user.name;
   const list = shipTasks_().filter(function (x) { return x.pickedBy ? x.pickedBy === me : (!x.assigned || x.assigned === me); }).map(function (x) {
-    return { key: x.key, request: x.request, batch: x.batch, destination: x.destination, clinic: x.clinic, nurse: x.nurse, emergency: isEmergencyType_(x.type), assigned: x.assigned, picked: !!x.pickedBy, pickedAt: x.pickedAt, loadedAt: x.loadedAt };
+    return { key: x.key, code: x.code, request: x.request, batch: x.batch, destination: x.destination, clinic: x.clinic, nurse: x.nurse, emergency: isEmergencyType_(x.type), assigned: x.assigned, picked: !!x.pickedBy, pickedAt: x.pickedAt, loadedAt: x.loadedAt };
   }).sort(function (a, b) { return (b.picked - a.picked) || (b.emergency - a.emergency) || ((b.assigned === me) - (a.assigned === me)) || toMs_(a.loadedAt) - toMs_(b.loadedAt); });
   const since = Date.now() - 7 * 864e5;
   const done = read_('BoxMoves').rows.filter(function (m) { return str_(m.By) === me && str_(m.Action) === 'تسليم' && str_(m.RequestID) && toMs_(m.Timestamp) > since; })
-    .map(function (m) { return { at: m.Timestamp, to: str_(m.To), request: str_(m.RequestID), batch: str_(m.Batch), photo: str_(m.Photo), spot: str_(m.Spot) }; })
+    .map(function (m) { return { at: m.Timestamp, to: str_(m.To), request: str_(m.RequestID), batch: str_(m.Batch), code: shipCode_(m.RequestID, m.Batch), photo: str_(m.Photo), spot: str_(m.Spot) }; })
     .sort(function (a, b) { return toMs_(b.at) - toMs_(a.at); }).slice(0, 40);
-  return { name: me, tasks: list, done: done, places: getBranches_() };
+  const today = riyadh_(Date.now());
+  return { name: me, tasks: list, done: done, doneToday: done.filter(function (x) { return riyadh_(toMs_(x.at)) === today; }).length, places: getBranches_() };
+}
+/**
+ * مسح ملصق الطلب (أو كتابة رقمه القصير) من صفحة السواق: يرجع الطلب لو هو له،
+ * وإلا السبب بوضوح: سُلِّم، أو مسند لسواق ثاني، أو غير موجود. الرقم القصير قد يطابق أكثر من طلب ← قائمة يختار منها.
+ */
+function driverScan_(user, p) {
+  p = p || {};
+  const me = user.name, all = shipTasks_();
+  const mine = function (x) { return x.pickedBy ? x.pickedBy === me : (!x.assigned || x.assigned === me); };
+  const brief = function (x) { return { key: x.key, code: x.code, request: x.request, batch: x.batch, destination: x.destination, nurse: x.nurse, clinic: x.clinic, picked: !!x.pickedBy, emergency: isEmergencyType_(x.type) }; };
+  let hits;
+  if (str_(p.ship)) { const k = shipKeyOf_(p.ship); hits = all.filter(function (x) { return x.key === k; }); if (!hits.length && deliveriesIndex_()[k]) return { state: 'delivered', request: k.split('#')[0] }; }
+  else {
+    const c = str_(p.code).replace(/\s+/g, '').replace(/^0+(?=\d)/, '');
+    if (!c) throw new Error('ERR_REQUIRED');
+    hits = all.filter(function (x) { return x.code.replace(/^0+(?=\d)/, '') === c; });
+    const own = hits.filter(mine); if (own.length) hits = own;
+  }
+  if (!hits.length) return { state: 'notfound' };
+  if (hits.length > 1) return { state: 'choose', list: hits.filter(mine).map(brief) };
+  const x = hits[0];
+  if (!mine(x)) return { state: 'other', driver: x.pickedBy || x.assigned, request: x.request, code: x.code };
+  return { state: 'mine', task: brief(x) };
 }
 function driverTask_(key) {
   const x = shipTasks_().filter(function (t) { return t.key === key; })[0];
@@ -1832,6 +1885,57 @@ function assignBoxDriver_(user, boxId, name) {
   });
   return true;
 }
+/** بيانات ملصقات الطلبات / كشف السواق للتموين: { request } أو { box } أو { driver } أو { keys } */
+function getShipLabels_(user, p) {
+  p = p || {};
+  const reqs = {};
+  read_('Requests').rows.forEach(function (r) { reqs[str_(r.RequestID)] = r; });
+  const list = shipTasks_().filter(function (x) {
+    if (str_(p.request)) return x.request === str_(p.request) && (!p.batch || x.batch === Number(p.batch));
+    if (str_(p.box)) return x.box === str_(p.box);
+    if (p.driver !== undefined && p.driver !== null) return (x.pickedBy || x.assigned) === str_(p.driver);
+    if (Array.isArray(p.keys)) return p.keys.indexOf(x.key) !== -1;
+    return true;
+  }).map(function (x) {
+    const r = reqs[x.request] || {};
+    return { key: x.key, code: x.code, request: x.request, batch: x.batch, destination: x.destination, nurse: x.nurse, clinic: x.clinic, box: x.box,
+      driver: x.pickedBy || x.assigned || '', picked: !!x.pickedBy, emergency: isEmergencyType_(x.type), doctor: str_(r.Doctor), loadedAt: x.loadedAt };
+  }).sort(function (a, b) { return a.destination.localeCompare(b.destination) || (b.emergency - a.emergency) || a.request.localeCompare(b.request); });
+  return { list: list, drivers: driverNames_() };
+}
+
+/**
+ * التموين يعيد إسناد طلب (شحنة) لسواق آخر — السبب إلزامي، ويُسجَّل: كان لفلان ← صار لفلان.
+ * لو كان السواق الأول استلمها، الجديد يستلمها من جديد (والأول تختفي من صفحته).
+ */
+function reassignShipDriver_(user, p) {
+  p = p || {};
+  const key = str_(p.key), to = clean_(p.driver, 60), reason = clean_(p.reason, 300);
+  if (!key || !to) throw new Error('ERR_REQUIRED');
+  if (reason.length < 3) throw new Error('ERR_REASON_REQUIRED');
+  const out = withLock_(function () {
+    resetMemo_();
+    const x = driverTask_(key), from = x.pickedBy || x.assigned || '';
+    if (to === from) throw new Error('ERR_SAME_DRIVER');
+    tableWithCols_('BoxMoves');
+    const row = read_('Boxes').rows.filter(function (r) { return str_(r.BoxID) === x.box; })[0];
+    if (!row) throw new Error('ERR_NOT_FOUND');
+    addBoxMove_(row, BOX_HOME, x.destination, SHIP_REASSIGN_, user.name, '', x.request, x.batch, '', { Driver: to, Note: reason });
+    const msg = '🚚 إعادة إسناد التوصيل' + (x.batch > 1 ? ' (الشحنة ' + x.batch + ')' : '') + ': ' + (from ? 'كان لـ ' + from + (x.pickedBy ? ' (استلمها)' : '') + ' ← ' : '') + 'صار لـ ' + to + ' — السبب: ' + reason;
+    append_('Comments', { Timestamp: new Date(), RequestID: x.request, Author: user.name, Role: user.role, Message: msg });
+    logAction_(x.request, msg, user.name);
+    if (driverNames_().indexOf(to) === -1) writeDrivers_(driverNamesSaved_().concat([to]), user);
+    return { from: from, request: x.request, destination: x.destination };
+  });
+  try {
+    nk_('shipped');
+    notifyUser_(to, 'طلب أُسند لك للتوصيل - ' + out.request, 'أُسند لك توصيل الطلب ' + out.request + ' إلى فرع ' + out.destination + '\nالسبب: ' + reason);
+    if (out.from) notifyUser_(out.from, 'أُعيد إسناد طلب - ' + out.request, 'الطلب ' + out.request + ' أُسند إلى ' + to + ' — السبب: ' + reason);
+  } catch (e) { /* الإشعار اختياري */ }
+  resetMemo_();
+  return getBoxes_(user);
+}
+
 /** صفحة السواق (رابط الشحنات): «استلمت الطلبية» باسمه ← البوكس «مع السواق» */
 function boxPickup_(p) {
   p = p || {};
@@ -1883,12 +1987,17 @@ function boxPickup_(p) {
 }
 /** شاشة التموين: كل البوكسات + آخر حركة + رابط الـ QR لكل بوكس + رابط الشحنات (السواق) */
 function getBoxes_(user) {
+  const tasks = {};
+  shipTasks_().forEach(function (x) { tasks[x.key] = x; });
   const moves = {};
   read_('BoxMoves').rows.forEach(function (m) { const id = str_(m.BoxID); if (id) (moves[id] = moves[id] || []).push(m); });
   const list = read_('Boxes').rows.filter(function (r) { return str_(r.BoxID); }).map(function (r) {
     const b = mapBox_(r);
     b.k = str_(r.Token);
-    b.loads = loadsInfo_(b.loads);
+    b.loads = loadsInfo_(b.loads).map(function (l) {
+      const x = tasks[l.request + '#' + l.batch];
+      return x ? Object.assign(l, { key: x.key, assigned: x.assigned, pickedBy: x.pickedBy, pickedAt: x.pickedAt, history: x.history }) : l;
+    });
     b.history = (moves[b.id] || []).slice(-8).reverse().map(function (m) {
       return { time: m.Timestamp, from: str_(m.From), to: str_(m.To), action: str_(m.Action), by: str_(m.By), photo: str_(m.Photo), request: str_(m.RequestID), batch: str_(m.Batch) };
     });
@@ -2008,8 +2117,12 @@ function pickupsIndex_() {
   if (MEMO_.pku) return MEMO_.pku;
   const out = {};
   read_('BoxMoves').rows.forEach(function (m) {
-    if (str_(m.Action) !== 'استلام السواق' || !str_(m.RequestID)) return;
-    out[str_(m.RequestID) + '#' + Number(m.Batch)] = { at: m.Timestamp, by: str_(m.By) };
+    if (!str_(m.RequestID)) return;
+    const k = str_(m.RequestID) + '#' + Number(m.Batch);
+    // إعادة الإسناد بعد الاستلام: السواق الجديد يستلمها من جديد
+    if (str_(m.Action) === SHIP_REASSIGN_) { delete out[k]; return; }
+    if (str_(m.Action) !== 'استلام السواق') return;
+    out[k] = { at: m.Timestamp, by: str_(m.By) };
   });
   return (MEMO_.pku = out);
 }
@@ -2453,6 +2566,7 @@ function getCatalog_(withPrice) {
     const dp = normDept_(r.Department); if (dp) o.dept = dp;
     if (isYes_(r.Exempt)) o.exempt = true;
     const ml = monthLimitOf_(r.MonthlyLimit); if (ml) o.monthLimit = ml; // حد الصنف الشهري لكل طبيب
+    const mq = monthLimitOf_(r.MinQty); if (mq > 1) o.minQty = mq; // أقل كمية للطلب
     // withPrice = 'raw': حسبة داخلية (تثبيت سعر الاستلام…) بالسعر الحقيقي مهما كان دور من نفّذ العملية — لا يُرسل للمتصفح
     if (withPrice && withPrice !== 'raw' && !priceVisible_()) o.priceHidden = true;
     else if (withPrice) {
@@ -2786,7 +2900,8 @@ function mapRequest_(r) {
     signature: str_(r.SignatureURL), receiptUrl: str_(r.ReceiptURL),
     rejectionReason: str_(r.RejectionReason),
     cancelReason: str_(r.CancelReason), cancelledAt: r.CancelledAt, cancelledBy: str_(r.CancelledBy), duplicateOf: str_(r.DuplicateOf),
-    backdated: isBackdated_(r), exempt: isYes_(r.Exempt)
+    backdated: isBackdated_(r), exempt: isYes_(r.Exempt),
+    transferredFrom: str_(r.TransferredFrom), transferredAt: r.TransferredAt || '', transferredBy: str_(r.TransferredBy)
   };
 }
 
@@ -3885,6 +4000,12 @@ function getRequestsApi_(user, filters) {
   const dept = user.screen === 'procurement' ? userDept_(user) : '';
   const out = dept ? list.filter(function (r) { return deptMatch_(dept, r.department); }) : list;
   markExtWait_(out, user.screen === 'procurement' || user.screen === 'admin'); // أسماء الموردين للتموين والأدمن فقط
+  // شحنات الطلب اللي عند السواقين الآن (لتغيير السواق من بطاقة الطلب نفسه)
+  try {
+    const tr = {};
+    shipTasks_().forEach(function (x) { (tr[x.request] = tr[x.request] || []).push({ key: x.key, batch: x.batch, driver: x.pickedBy || x.assigned || '', picked: !!x.pickedBy }); });
+    out.forEach(function (r) { if (tr[r.id]) r.transit = tr[r.id]; });
+  } catch (e) { /* اختياري */ }
   return out;
 }
 /**
@@ -4023,6 +4144,7 @@ function createRequest_(user, payload) {
     it.name = canon;
   });
   if (items.length > 200) throw new Error('ERR_TOO_MANY_ITEMS');
+  checkItemMinQty_(items);
   const replaces = forLab || user.hk || str_(payload.backdate) ? [] : checkAssetStandard_(user, clinic, items);
   if (str_(payload.backdate) && !forLab) return createBackdated_(user, payload, { clinic: clinic, branch: branch, doctor: doctor, type: type, dept: dept, items: items });
   // الطبيب المحدد بفروع: لا يُطلب له في فرع لا يعمل به
@@ -6060,6 +6182,7 @@ function editRequestItems_(user, requestId, qtys) {
     if (!changes.length) return;
     if (dels.length === own.rows.length) throw new Error('ERR_ALL_ZERO');
     const reqRow = f.row;
+    checkItemMinQty_(own.rows.filter(function (r) { return str_(r.ItemName) in want && want[str_(r.ItemName)] > 0; }).map(function (r) { return { name: str_(r.ItemName), qty: want[str_(r.ItemName)] }; }));
     if (str_(reqRow.Type) === 'شهري' && str_(reqRow.Doctor)) {
       checkItemMonthLimits_(str_(reqRow.Doctor), own.rows.filter(function (r) { return str_(r.ItemName) in want && want[str_(r.ItemName)] > 0; }).map(function (r) { return { name: str_(r.ItemName), qty: want[str_(r.ItemName)] }; }), requestId);
     }
@@ -7328,15 +7451,21 @@ function getDoctorReport_(user, opts) {
   getCatalog_(true).forEach(function (c) { cat[c.name.toLowerCase()] = c; });
   const badPrices = {};
   const byReq = itemsByRequest_();
-  const reqs = queryRequests_(isDoctor ? { doctorUser: user } : {}).filter(function (r) {
+  const docNames = isDoctor ? (doctorNamesFor_(user).length ? doctorNamesFor_(user) : [user.name]) : [doctor];
+  // نفس نسبة المالية («الحسبة على الأطباء»): الطلب يُحسب على من يُفوتر عليه (طبيب البوكس، أو الطبيب الثابت للعيادة)
+  const bill = billingIndex_();
+  const reqs = queryRequests_({}).filter(function (r) {
     if (isOff_(r.status)) return false;
-    if (doctor && r.doctor !== doctor) return false;
+    if (docNames.indexOf(billedTo_(r, bill)) === -1) return false;
     const ms = toMs_(r.submittedAt || r.date);
     return (!from || ms >= from.getTime()) && (!to || ms <= to.getTime());
   });
   const top = {};
   const sum = { requests: 0, lines: 0, qty: 0, total: 0, unpriced: 0, hidden: 0, notCharged: 0 };
-  const docNames = isDoctor ? (doctorNamesFor_(user).length ? doctorNamesFor_(user) : [user.name]) : [doctor];
+  // لكل نوع (ماتيريال / مستهلك / أدوات): الكمية الصافية وقيمتها الكاملة (للنسبة من البوكس) وما يُحسب منها
+  const byType = {};
+  const pending = []; // معتمد لم يُستلم بعد: لا يُحسب الآن، يُحسب عند استلامه
+  let pendingValue = 0;
   const docRec = allDoctors_().filter(function (d) { return d.name === docNames[0]; })[0];
   const charge = docRec ? docRec.charge : 'all';
   const rows = reqs.map(function (r) {
@@ -7344,7 +7473,11 @@ function getDoctorReport_(user, opts) {
       const name = str_(it.ItemName);
       const c = cat[name.toLowerCase()] || {};
       const qty = receivedQty_(it); // المستلم فعلاً — ما لم يصل أو رُفض عند الاستلام لا يُحسب
-      const returned = returnedQty_(it); if (!qty && !returned) return null;
+      const returned = returnedQty_(it);
+      const ty = c.asset ? 'عهدة' : (c.type || ITEM_TYPES_[0]);
+      const waiting = r.status === ST.RECEIVED ? 0 : Math.max(0, targetQty_(it) - grossReceivedQty_(it));
+      if (waiting && !c.asset) { const pv = c.priceHidden ? 0 : round2_(waiting * unitPrice_(it, Number(c.price) || 0)); pendingValue = round2_(pendingValue + pv); pending.push({ id: r.id, date: r.submittedAt || r.date, item: name, type: ty, qty: waiting, value: c.priceHidden ? null : pv }); }
+      if (!qty && !returned) return null;
       const hidden = !!c.priceHidden; // السعر خارج صلاحية الطبيب: لا يظهر ولا يدخل في الإجمالي
       // نوع لا يُحسب على هذا الطبيب (حسبة المالية): يظهر في التقرير بلا قيمة
       const off = !c.asset && !charged_(charge, c.type);
@@ -7352,6 +7485,11 @@ function getDoctorReport_(user, opts) {
       // العهدة لا تُحسب هنا كمستهلك: قيمتها في قسم «العهدة المصروفة عليه» (مرة واحدة)
       const price = c.asset || hidden || off ? 0 : unitPrice_(it, Number(c.price) || 0); // سعر الاستلام المثبّت
       const total = round2_(qty * price);
+      const fullValue = c.asset || hidden ? 0 : round2_(qty * unitPrice_(it, Number(c.price) || 0)); // القيمة الكاملة ولو لا تُحسب عليه (للنسبة)
+      if (!c.asset) {
+        const b = byType[ty] || (byType[ty] = { type: ty, lines: 0, qty: 0, value: 0, charged: 0 });
+        b.lines++; b.qty += qty; b.value = round2_(b.value + fullValue); b.charged = round2_(b.charged + total);
+      }
       if (hidden) sum.hidden++;
       else if (!price && !c.asset && !off) sum.unpriced++;
       if (c.priceIssue) badPrices[name] = c.priceIssue;
@@ -7359,14 +7497,20 @@ function getDoctorReport_(user, opts) {
       top[k] = top[k] || (hidden ? { item: name, qty: 0, priceHidden: true } : { item: name, qty: 0, total: 0 });
       top[k].qty += qty; if (!hidden) top[k].total = round2_(top[k].total + total);
       sum.lines++; sum.qty += qty;
-      return hidden ? { item: name, commercial: c.commercial || '', category: c.category || '', qty: qty, returnedQty: returned, receivedQty: grossReceivedQty_(it), priceHidden: true, company: !!c.asset, notCharged: off }
-        : { item: name, commercial: c.commercial || '', category: c.category || '', qty: qty, returnedQty: returned, receivedQty: grossReceivedQty_(it), price: price, total: total, company: !!c.asset, notCharged: off };
+      const base = { item: name, commercial: c.commercial || '', category: c.category || '', type: ty, requestedQty: Math.floor(num_(it.RequestedQty) || 0), approvedQty: targetQty_(it),
+        qty: qty, returnedQty: returned, receivedQty: grossReceivedQty_(it), company: !!c.asset, notCharged: off };
+      return hidden ? Object.assign(base, { priceHidden: true }) : Object.assign(base, { price: price, unitPrice: unitPrice_(it, Number(c.price) || 0), total: total, value: fullValue });
     }).filter(Boolean);
     const total = round2_(items.reduce(function (a, i) { return a + (i.total || 0); }, 0));
     if (items.length) sum.requests++;
     sum.total = round2_(sum.total + total);
-    return { id: r.id, date: r.submittedAt || r.date, clinic: r.clinic, branch: r.branch, type: r.type, status: r.status, items: items, total: total };
+    return { id: r.id, date: r.submittedAt || r.date, clinic: r.clinic, branch: r.branch, type: r.type, status: r.status, orderedBy: r.doctor, nurse: r.nurse, items: items, total: total };
   }).filter(function (r) { return r.items.length; }).sort(function (a, b) { return toMs_(a.date) - toMs_(b.date); });
+  // نسبة كل نوع من البوكس: بالقيمة وبالكمية (من كل المستلم الصافي، ما يُحسب وما لا يُحسب)
+  const allV = Object.keys(byType).reduce(function (a, k) { return a + byType[k].value; }, 0), allQ = Object.keys(byType).reduce(function (a, k) { return a + byType[k].qty; }, 0);
+  const types = Object.keys(byType).map(function (k) { const b = byType[k]; b.valueShare = allV ? Math.round(b.value / allV * 1000) / 10 : 0; b.qtyShare = allQ ? Math.round(b.qty / allQ * 1000) / 10 : 0; return b; })
+    .sort(function (a, b) { return (a.type === ITEM_TYPES_[1] ? 0 : 1) - (b.type === ITEM_TYPES_[1] ? 0 : 1) || b.value - a.value; });
+  const billing = bill.doctors[docNames[0]] || {};
   // العهدة المصروفة على الطبيب (من التموين مباشرة أو من طلباته) — حسب تاريخ الصرف في الفترة
   const showCost = priceVisible_();
   const custody = read_('Assets').rows.map(mapAsset_).filter(function (a) {
@@ -7381,7 +7525,8 @@ function getDoctorReport_(user, opts) {
   sum.custodyUnits = custody.reduce(function (x, a) { return x + a.qty; }, 0);
   if (showCost) sum.custodyTotal = round2_(custody.reduce(function (x, a) { return x + (a.cost || 0); }, 0));
   return {
-    doctor: isDoctor ? user.name : doctor, charge: charge, custody: custody,
+    doctor: isDoctor ? user.name : doctor, charge: charge, custody: custody, types: types, basis: billing.basis || '', basisClinic: billing.clinic || '',
+    pending: NO_PRICES_ ? pending.map(function (x) { return Object.assign({}, x, { value: null }); }) : pending, pendingValue: NO_PRICES_ ? null : pendingValue,
     from: from, to: to, generatedAt: new Date(), rows: rows, summary: sum,
     badPrices: Object.keys(badPrices).map(function (k) { return { item: k, issue: badPrices[k] }; }),
     top: Object.keys(top).map(function (k) { return top[k]; }).sort(function (a, b) { return (NO_PRICES_ ? 0 : (b.total || 0) - (a.total || 0)) || b.qty - a.qty; }).slice(0, 8)
@@ -7450,14 +7595,14 @@ function getStatsReport_(user, opts) {
   const docCharge = {};
   allDoctors_().forEach(function (d) { docCharge[d.name] = d.charge; });
   reqs.forEach(function (r) {
-    let value = 0, qty = 0, billValue = 0;
+    let value = 0, qty = 0, billValue = 0, billQty = 0;
     const who = isOff_(r.status) ? '' : billedTo_(r, bill);
     if (!isOff_(r.status)) {
       (byReq[r.id] || []).forEach(function (it) {
         // القيمة على المستلم فعلاً فقط: ما لم يصل أو رُفض عند الاستلام لا يُحسب
         const q = receivedQty_(it), n = str_(it.ItemName), k = n.toLowerCase(), v = round2_(q * unitPrice_(it, cat[k] || 0));
         value += v; qty += q;
-        if (!who || charged_(docCharge[who], ctype[k])) billValue += v; // حسبة الطبيب: ما لا يُحسب عليه لا يدخل حسابه
+        if (!who || charged_(docCharge[who], ctype[k])) { billValue += v; billQty += q; } // حسبة الطبيب: ما لا يُحسب عليه لا يدخل حسابه
         if (who && v && charged_(docCharge[who], ctype[k])) {
           const db = byDocBranch[who] || (byDocBranch[who] = {});
           const cell = db[r.branch || '—'] || (db[r.branch || '—'] = { consumable: 0, material: 0, tools: 0 });
@@ -7481,7 +7626,7 @@ function getStatsReport_(user, opts) {
       const bk = who || '';
       const e = byBill[bk] || (byBill[bk] = { name: who, basis: who && bill.doctors[who] ? bill.doctors[who].basis : '', clinic: who && bill.doctors[who] ? bill.doctors[who].clinic : '',
         charge: who ? docCharge[who] || 'all' : '', requests: 0, value: 0, qty: 0 });
-      e.requests++; e.value = round2_(e.value + round2_(billValue)); e.qty += qty;
+      e.requests++; e.value = round2_(e.value + round2_(billValue)); e.qty += billQty;
     }
     statuses[r.status] = (statuses[r.status] || 0) + 1;
     [sum, byDoc[r.doctor || CLINIC_ONLY_LABEL] = byDoc[r.doctor || CLINIC_ONLY_LABEL] || bucket(), byBranch[r.branch || '—'] = byBranch[r.branch || '—'] || bucket(),
@@ -8018,6 +8163,52 @@ function countAdmins_(except) {
   return getUsers_().filter(function (u) { return u.screen === 'admin' && u.name !== except; }).length;
 }
 
+/**
+ * نقل الطلبات المعلقة من حساب (ممرضة استقالت) إلى حساب آخر يكمّلها:
+ * المعلّق = بانتظار اعتماد الطبيب، مرفوض راجع لها، قيد التجهيز/المندوب، أو أُرسل وبانتظار الاستلام.
+ * المستلَم والملغي يبقى باسمها كما هو (سجل).
+ */
+const TRANSFERABLE_ST_ = [ST.NEW, ST.REVIEW, ST.APPROVED, ST.REJECTED, ST.PREP, ST.VENDOR_WAIT, ST.VENDOR_RECV, ST.SENT];
+function getOpenRequestsOf_(user, name) {
+  name = str_(name);
+  if (!name) throw new Error('ERR_REQUIRED');
+  return requestRows_().filter(function (r) { return str_(r.Nurse) === name && TRANSFERABLE_ST_.indexOf(str_(r.Status) || ST.NEW) !== -1; })
+    .map(function (r) { const q = mapRequest_(r); return { id: q.id, date: q.date, status: q.status, clinic: q.clinic, branch: q.branch, doctor: q.doctor, type: q.type }; })
+    .sort(function (a, b) { return toMs_(b.date) - toMs_(a.date); });
+}
+function transferRequests_(user, payload) {
+  payload = payload || {};
+  const from = str_(payload.from), to = str_(payload.to), ids = (Array.isArray(payload.ids) ? payload.ids : []).map(str_).filter(String);
+  if (!from || !to || !ids.length) throw new Error('ERR_REQUIRED');
+  if (from === to) throw new Error('ERR_SAME_USER');
+  const src = read_('Users').rows.filter(function (r) { return str_(r.Name) === from; })[0];
+  const dst = read_('Users').rows.filter(function (r) { return str_(r.Name) === to; })[0];
+  if (!dst) throw new Error('ERR_NOT_FOUND');
+  // نفس نوع الحساب: طلبات الممرضة لممرضة، وطلبات المعمل لمسؤول معمل
+  const scr = function (r) { return r ? roleScreen_(r.Role) : ''; };
+  if (src && scr(src) !== scr(dst)) throw new Error('ERR_TRANSFER_ROLE');
+  const moved = withLock_(function () {
+    const t = tableWithCols_('Requests'), ups = [], at = new Date();
+    t.rows.forEach(function (r) {
+      if (ids.indexOf(str_(r.RequestID)) === -1) return;
+      if (str_(r.Nurse) !== from || TRANSFERABLE_ST_.indexOf(str_(r.Status) || ST.NEW) === -1) throw new Error('ERR_BAD_TRANSITION:' + str_(r.RequestID));
+      // أول صاحب للطلب يبقى محفوظاً لو نُقل أكثر من مرة
+      ups.push({ row: r, obj: { Nurse: to, TransferredFrom: str_(r.TransferredFrom) || from, TransferredAt: at, TransferredBy: user.name } });
+    });
+    if (ups.length !== ids.length) throw new Error('ERR_NOT_FOUND');
+    setMany_(t, ups);
+    const now = new Date();
+    ups.forEach(function (u) {
+      const id = str_(u.row.RequestID);
+      append_('Comments', { Timestamp: now, RequestID: id, Author: user.name, Role: user.role, Message: '🔁 نُقل الطلب من ' + from + ' إلى ' + to + ' لإكماله' });
+      logAction_(id, 'نقل الطلب من ' + from + ' إلى ' + to, user.name);
+    });
+    return ups.map(function (u) { return str_(u.row.RequestID); });
+  });
+  try { nk_('transfer'); notifyUser_(to, 'نُقلت لك طلبات لإكمالها (' + moved.length + ')', 'نُقلت إليك من ' + from + ' الطلبات: ' + moved.join('، ') + '\nتابعها من «طلباتي»: الاستلام أو المتابعة حتى تُقفل.'); } catch (e) { /* الإشعار اختياري */ }
+  return { moved: moved, left: getOpenRequestsOf_(user, from) };
+}
+
 function updateUser_(user, name, u) {
   u = u || {};
   const t = read_('Users');
@@ -8127,7 +8318,7 @@ function getCatalogAdmin_(user) {
     const c = str_(r.Category);
     if (c) cats[c] = true;
     return { name: str_(r.ItemName), commercial: str_(r.CommercialName), category: c, price: price_(r.Price), priceIssue: priceProblem_(r.Price),
-      dept: normDept_(r.Department), type: str_(r.ItemType) || ITEM_TYPES_[0], asset: isAssetOwnership_(r.Ownership), serialized: isYes_(r.Serialized), exempt: isYes_(r.Exempt), monthLimit: monthLimitOf_(r.MonthlyLimit),
+      dept: normDept_(r.Department), type: str_(r.ItemType) || ITEM_TYPES_[0], asset: isAssetOwnership_(r.Ownership), serialized: isYes_(r.Serialized), exempt: isYes_(r.Exempt), monthLimit: monthLimitOf_(r.MonthlyLimit), minQty: monthLimitOf_(r.MinQty) > 1 ? monthLimitOf_(r.MinQty) : 0,
       aliases: aliases[str_(r.ItemName).toLowerCase()] || [] };
   }).sort(function (a, b) { return a.name.localeCompare(b.name); });
   return { items: items, categories: Object.keys(cats).sort(), types: ITEM_TYPES_, depts: DEPTS };
@@ -8141,7 +8332,7 @@ function catalogFields_(it) {
   if (it.price === '' || it.price === null || it.price === undefined || isNaN(p) || p < 0 || p > PRICE_MAX) throw new Error('ERR_BAD_PRICE');
   const type = ITEM_TYPES_.indexOf(str_(it.type)) !== -1 ? str_(it.type) : ITEM_TYPES_[0];
   return { name: name, obj: { ItemName: name, CommercialName: clean_(it.commercial, 120), Category: clean_(it.category, 80), Price: round2_(p),
-    Department: normDept_(it.dept), ItemType: type, Ownership: it.asset ? 'عهدة' : '', Serialized: it.asset && it.serialized ? 'نعم' : '', Exempt: it.exempt ? 'نعم' : '', MonthlyLimit: monthLimitOf_(it.monthLimit) || '' } };
+    Department: normDept_(it.dept), ItemType: type, Ownership: it.asset ? 'عهدة' : '', Serialized: it.asset && it.serialized ? 'نعم' : '', Exempt: it.exempt ? 'نعم' : '', MonthlyLimit: monthLimitOf_(it.monthLimit) || '', MinQty: monthLimitOf_(it.minQty) > 1 ? monthLimitOf_(it.minQty) : '' } };
 }
 function monthLimitOf_(v) { const n = Math.floor(num_(v)); return n > 0 && n <= 100000 ? n : 0; }
 /** المطلوب من كل صنف في الطلبات الشهرية لهذا الطبيب في شهر الطلب (المعتمد إن وُجد، وإلا المطلوب) — الملغي والمرفوض لا يُحسب */
@@ -8153,6 +8344,12 @@ function itemMonthUsed_(doctor, month, exceptId) {
   const used = {};
   read_('RequestItems').rows.forEach(function (it) { if (ids[str_(it.RequestID)]) { const n = str_(it.ItemName); used[n] = (used[n] || 0) + targetQty_(it); } });
   return used;
+}
+/** أقل كمية للطلب: صنف مخصص بحد أدنى (MinQty) لا يُطلب بأقل منه */
+function checkItemMinQty_(items) {
+  const mins = {};
+  getCatalog_(false).forEach(function (c) { if (c.minQty) mins[c.name] = c.minQty; });
+  items.forEach(function (it) { if (mins[it.name] && it.qty < mins[it.name]) throw new Error('ERR_ITEM_MIN:item=' + it.name + ';min=' + mins[it.name]); });
 }
 /** حد الصنف الشهري لكل طبيب (الطلب الشهري فقط): items = [{ name, qty }] */
 function checkItemMonthLimits_(doctor, items, exceptId) {
