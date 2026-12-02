@@ -1737,6 +1737,9 @@ test('transfer open requests from a nurse who left to another nurse: only pendin
   assert.deepEqual(api(haya, 'getMyRequests').map(r => r.id).sort(), [open1, open2].sort(), 'the new nurse sees them to complete');
   assert.ok(api(n, 'getMyRequests', { archive: true }).some(r => r.id === done), 'history stays with the old account');
   assert.ok(rows(gas, 'Comments').some(c => c.RequestID === open1 && /نُقل الطلب من سارة إلى هيا/.test(c.Message)));
+  const mine = api(haya, 'getMyRequests').find(r => r.id === open1);
+  assert.deepEqual([mine.transferredFrom, mine.transferredBy, !!mine.transferredAt], ['سارة', 'المدير', true], 'the request clearly says it was transferred, from whom and by whom');
+  assert.equal(api(haya, 'getRequestDetail', open1).transferredFrom, 'سارة');
 });
 
 test('minimum order quantity per item: set from the catalog, shown to the nurse, enforced on create and edit', () => {
@@ -2482,6 +2485,40 @@ test('doctor billing: fixed (clinic) doctors carry their whole clinic, box docto
   assert.equal(b[''].value, 240, 'shared areas are not billed to a doctor');
   assert.equal(st.billing.reduce((s, x) => s + x.value, 0), st.summary.value, 'every riyal counted exactly once');
   assert.ok(!b['د. فهد'], 'his request in another fixed clinic goes to that clinic');
+  // تقرير الطبيب = نفس رقم «الحسبة على الأطباء» (نفس النسبة للطبيب الثابت)
+  const mona = login('منى', '5555');
+  const rk = api(mona, 'getDoctorReport', { doctor: 'د. خالد' });
+  assert.deepEqual([rk.summary.total, rk.rows.length, rk.basis], [b['د. خالد'].value, 2, 'clinic'], 'doctor report matches the billing table');
+  assert.ok(rk.rows.some(r => r.orderedBy === 'د. فهد'), 'shows who ordered a request billed to him');
+  assert.equal(api(mona, 'getDoctorReport', { doctor: 'د. فهد' }).rows.length, 0, 'not billed twice');
+});
+
+test('doctor report: charged on net received (not approval), returns deducted once procurement receives them, material share of the box, pending not charged', () => {
+  const { api, login, gas, ctx } = boot(g => {
+    g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price', 'ItemType'], [['PROPHY PASTE', '', '', 60, 'مستهلك'], ['COMPOSITE A2', '', '', 100, 'ماتيريال']]);
+  });
+  const n = login('سارة', '1111'), f = login('نواف', '7777');
+  api(f, 'setDoctorCharge', 'د. نورة', 'material');
+  const id = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'شهري', items: [{ name: 'COMPOSITE A2', qty: 3 }, { name: 'PROPHY PASTE', qty: 2 }] }).id;
+  const pend = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'طارئ', items: [{ name: 'COMPOSITE A2', qty: 1 }] }).id;
+  // استلام الطلب الأول فقط (المعتمد ليس أساس الحسبة)
+  { const t = gas.ss.getSheetByName('RequestItems'), h = t._data[0];
+    t._data.slice(1).forEach(r => { if (r[h.indexOf('RequestID')] === id) r[h.indexOf('ReceivedQty')] = r[h.indexOf('RequestedQty')]; }); ctx.onEdit({ range: { getSheet: () => t } }); }
+  let r = api(f, 'getDoctorReport', { doctor: 'د. نورة' });
+  const mat = r.types.find(x => x.type === 'ماتيريال'), con = r.types.find(x => x.type === 'مستهلك');
+  assert.deepEqual([r.summary.total, mat.qty, mat.value, mat.charged, con.qty, con.value, con.charged], [300, 3, 300, 300, 2, 120, 0], 'material charged, consumables shown but not charged');
+  assert.deepEqual([mat.valueShare, mat.qtyShare], [71.4, 60], 'material share of the box by value and count');
+  assert.deepEqual([r.pending.length, r.pending[0].id, r.pendingValue], [1, pend, 100], 'approved but not received is listed, not charged');
+  // مرتجع: لا يُخصم حتى يستلمه التموين
+  const rt = gas.ss.getSheetByName('RequestReturns'), rh = rt._data[0], row = rh.map(() => '');
+  row[rh.indexOf('ReturnID')] = 'RET-1'; row[rh.indexOf('RequestID')] = id; row[rh.indexOf('ItemName')] = 'COMPOSITE A2'; row[rh.indexOf('Qty')] = 1; row[rh.indexOf('Status')] = 'pending'; rt._data.push(row);
+  ctx.onEdit({ range: { getSheet: () => rt } });
+  assert.equal(api(f, 'getDoctorReport', { doctor: 'د. نورة' }).summary.total, 300, 'pending return still charged');
+  row[rh.indexOf('Status')] = 'received'; ctx.onEdit({ range: { getSheet: () => rt } });
+  r = api(f, 'getDoctorReport', { doctor: 'د. نورة' });
+  assert.equal(r.summary.total, 200, 'return received by procurement is deducted');
+  const line = r.rows[0].items.find(i => i.item === 'COMPOSITE A2');
+  assert.deepEqual([line.type, line.requestedQty, line.approvedQty, line.receivedQty, line.returnedQty, line.qty], ['ماتيريال', 3, 3, 3, 1, 2]);
 });
 
 test('finance: each doctor\'s spend per branch separately (consumable / material) and the total across branches', () => {

@@ -1376,6 +1376,10 @@ function log(msg) { console.log('  ✔ ' + msg); }
   await page.waitForSelector('#rpDocOut .rep-grand');
   expect((await page.textContent('#rpDocOut .rep-meta')).includes('د. خالد') && await page.locator('#rpDocOut .rep-req').count() >= 1, 'doctor dropdown report shows his request history with prices');
   expect(!(await page.isDisabled('[data-act="rpDocPrint"]')), 'doctor report can be printed/exported');
+  expect(await page.locator('#rpDocOut .rep-types tbody tr').count() >= 1, 'doctor report shows the box composition (material / consumable share)');
+  { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-act="rpDocCsv"]')]);
+    const buf = require('fs').readFileSync(await dl.path());
+    expect(/^doctor-report-.+\.xlsx$/.test(dl.suggestedFilename()) && buf.slice(0, 2).toString() === 'PK' && buf.includes('xl/worksheets/sheet3.xml'), 'full doctor report exports as a multi-sheet Excel: ' + dl.suggestedFilename()); }
   await page.click('[data-act="rpDocOf"] >> nth=0');
   await page.waitForSelector('#rpDocOut .rep-grand');
   expect(true, 'report button in the doctor table opens that doctor');

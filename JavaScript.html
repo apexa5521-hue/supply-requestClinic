@@ -916,7 +916,13 @@ function typeTag(ty, exempt) {
     : '<span class="tag">' + icon('calendar') + esc(t('type_monthly')) + '</span>';
 }
 /* طلب سابق أُدخل بأثر رجعي (خاصية مؤقتة) */
-function bdTag(r) { return r && r.backdated ? '<span class="tag backdated" title="' + esc(t('tag_backdated_hint')) + '">' + icon('clock') + esc(t('tag_backdated')) + '</span>' : ''; }
+function bdTag0(r) { return r && r.backdated ? '<span class="tag backdated" title="' + esc(t('tag_backdated_hint')) + '">' + icon('clock') + esc(t('tag_backdated')) + '</span>' : ''; }
+/* طلب محوّل من حساب آخر (ممرضة غادرت): يظهر بوضوح على البطاقة والتفاصيل — المسؤولية قبل النقل على صاحبة الطلب الأصلية */
+function trTag(r) {
+  return r && r.transferredFrom ? '<span class="tag transferred" title="' + esc(t('tr_tag_hint', { from: r.transferredFrom, to: r.nurse || '', by: r.transferredBy || '', d: r.transferredAt ? fmtDateTime(r.transferredAt) : '' })) + '">' +
+    icon('refresh') + esc(t('tr_tag', { from: r.transferredFrom })) + '</span>' : '';
+}
+function bdTag(r) { return bdTag0(r) + trTag(r); }
 function progressBar(s) {
   const m = stMeta(s);
   const pct = s === ST.REJECTED ? 40 : Math.round((m.step / 5) * 100);
@@ -2184,6 +2190,7 @@ function renderDetail(m, d) {
       '<div class="between">' + '<div class="row-wrap">' + badge(d.status, d) + typeTag(d.type, d.exempt) + bdTag(d) + branchTag(d.branch) + '</div>' +
         '<span class="muted" style="font-size:13px">' + esc(fmtDateTime(d.submittedAt || d.date)) + '</span></div>' +
       stepperHtml(d) + cancelBox(d) +
+      (d.transferredFrom ? '<div class="alert info"><span class="alert-ic">' + icon('refresh') + '</span><span>' + esc(t('tr_tag_hint', { from: d.transferredFrom, to: d.nurse || '', by: d.transferredBy || '', d: d.transferredAt ? fmtDateTime(d.transferredAt) : '' })) + '</span></div>' : '') +
       (d.rejectionReason ? '<div class="reject-box">' + icon('xc') + '<div><b>' + esc(t('rejection_reason')) + ':</b> ' + esc(d.rejectionReason) + '</div></div>' : '') +
       '<dl class="meta-grid">' +
         '<div><dt>' + esc(t('branch')) + '</dt><dd>' + esc(d.branch || '—') + '</dd></div>' +
@@ -3449,6 +3456,34 @@ function xlsxBlob(name, head, rows, widths) {
   };
   return new Blob([zipStore(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
+/* ملف Excel بعدة أوراق: sheets = [{ name, head, rows, widths }] */
+function xlsxBook(sheets) {
+  const x = v => String(v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const col = i => (i >= 26 ? String.fromCharCode(64 + Math.floor(i / 26)) : '') + String.fromCharCode(65 + (i % 26));
+  const cell = (v, ref, st) => typeof v === 'number' && isFinite(v) ? '<c r="' + ref + '"' + st + '><v>' + v + '</v></c>'
+    : v === '' || v === null || v === undefined ? '' : '<c r="' + ref + '"' + st + ' t="inlineStr"><is><t xml:space="preserve">' + x(v) + '</t></is></c>';
+  const nm = n => x(String(n).replace(/[\\\/?*\[\]:']/g, ' ').slice(0, 31));
+  const files = {
+    '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      sheets.map((_, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
+    '_rels/.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+    'xl/workbook.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' +
+      sheets.map((sh, i) => '<sheet name="' + nm(sh.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      sheets.map((_, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') +
+      '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+    'xl/styles.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF3D8FC8"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+  };
+  sheets.forEach((sh, i) => {
+    const all = [sh.head].concat(sh.rows);
+    files['xl/worksheets/sheet' + (i + 1) + '.xml'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<sheetViews><sheetView workbookViewId="0"' + (S.lang === 'ar' ? ' rightToLeft="1"' : '') + (i === 0 ? ' tabSelected="1"' : '') + '><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+      '<cols>' + (sh.widths || []).map((w, k) => '<col min="' + (k + 1) + '" max="' + (k + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols><sheetData>' +
+      all.map((row, ri) => '<row r="' + (ri + 1) + '">' + row.map((v, ci) => cell(v, col(ci) + (ri + 1), ri ? '' : ' s="1"')).join('') + '</row>').join('') +
+      '</sheetData>' + (sh.filter === false || all.length < 2 ? '' : '<autoFilter ref="A1:' + col(sh.head.length - 1) + all.length + '"/>') + '</worksheet>';
+  });
+  return new Blob([zipStore(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
 function zipStore(files) {
   const enc = new TextEncoder(), parts = [], cen = [];
   const crcT = zipStore.t || (zipStore.t = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; }));
@@ -4251,11 +4286,19 @@ function reportHtml(d, range) {
   const tiles = '<div class="rep-tiles">' +
     [[t('rep_requests'), fmtNum(sm.requests, 0)], [t('rep_lines'), fmtNum(sm.lines, 0)], [t('rep_qty'), fmtNum(sm.qty, 0)]].concat(np ? [] : [[t('rep_total'), fmtNum(sm.total, 2) + cur]])
       .map((x, i) => '<div' + (i === 3 ? ' class="grand"' : '') + '><span>' + esc(x[0]) + '</span><b>' + esc(x[1]) + '</b></div>').join('') + '</div>';
+  const tp = d.types || [];
+  const typeBox = tp.length ? '<section class="rep-req rep-types"><div class="rep-req-head"><b>' + icon('layers', 'i-sm') + ' ' + esc(t('dx_box_title')) + '</b><span class="muted">' + esc(t('dx_box_sub')) + '</span></div>' +
+    '<table class="table rep-table"><thead><tr><th>' + esc(t('dx_item_type')) + '</th><th class="num">' + esc(t('dx_units')) + '</th><th class="num">' + esc(t('dx_qty_share')) + '</th>' +
+      (np ? '' : '<th class="num">' + esc(t('dx_value')) + '</th><th class="num">' + esc(t('dx_value_share')) + '</th><th class="num">' + esc(t('dx_charged')) + '</th>') + '</tr></thead><tbody>' +
+    tp.map(x => '<tr' + (x.type === 'ماتيريال' ? ' class="rep-mat"' : '') + '><td><b>' + esc(x.type) + '</b></td><td class="num">' + fmtNum(x.qty, 0) + '</td><td class="num">' + x.qtyShare + '%</td>' +
+      (np ? '' : '<td class="num">' + fmtNum(x.value, 2) + '</td><td class="num"><b>' + x.valueShare + '%</b></td><td class="num">' + fmtNum(x.charged, 2) + '</td>') + '</tr>').join('') + '</tbody></table></section>' : '';
+  const pend = (d.pending || []).length ? '<div class="hint">' + icon('clock', 'i-sm') + ' ' + esc(t('dx_pending_note', { n: d.pending.reduce((a, x) => a + x.qty, 0), v: np || !d.pendingValue ? '' : fmtNum(d.pendingValue, 2) + cur })) + '</div>' : '';
   const reqs = d.rows.map(r =>
     '<section class="rep-req"><div class="rep-req-head"><span class="mono"><b>' + esc(r.id) + '</b></span>' +
-      '<span>' + esc(fmtDate(r.date)) + '</span>' + (r.branch ? branchTag(r.branch) : '') + '<span class="muted">' + esc(r.clinic) + '</span>' + typeTag(r.type, r.exempt) + bdTag(r) + badge(r.status, r) + '</div>' +
+      '<span>' + esc(fmtDate(r.date)) + '</span>' + (r.branch ? branchTag(r.branch) : '') + '<span class="muted">' + esc(r.clinic) + '</span>' + (r.orderedBy && r.orderedBy !== d.doctor ? '<span class="tag">' + esc(t('dx_ordered_by')) + ': ' + esc(r.orderedBy) + '</span>' : '') + typeTag(r.type, r.exempt) + bdTag(r) + badge(r.status, r) + '</div>' +
     '<table class="table rep-table"><thead><tr><th>' + esc(t('items')) + '</th><th class="num">' + esc(t('qty')) + '</th>' + (np ? '' : '<th class="num">' + esc(t('rep_price')) + '</th><th class="num">' + esc(t('rep_line_total')) + '</th>') + '</tr></thead><tbody>' +
       r.items.map(it => '<tr' + (it.notCharged ? ' class="rep-off"' : '') + '><td><div style="font-weight:600">' + esc(it.item) +
+          (it.type && !it.company ? ' <span class="tag' + (it.type === 'ماتيريال' ? ' tag-mat' : '') + '">' + esc(it.type) + '</span>' : '') +
           (it.notCharged ? ' <span class="tag">' + esc(t('ch_not_charged')) + '</span>' : it.company ? ' <span class="tag">' + esc(t('ch_custody_line')) + '</span>' : '') + '</div>' +
           (it.returnedQty ? '<div class="hint">'+mrtText('استلم التموين مرتجعًا: ','Returned to procurement: ')+fmtNum(it.returnedQty,0)+' · '+mrtText('الكمية أدناه صافية بعد الإرجاع','Quantity below is net of returns')+'</div>' : '') +
           (it.commercial || it.category ? '<div class="hint">' + esc([it.commercial, it.category].filter(Boolean).join(' · ')) + '</div>' : '') + '</td>' +
@@ -4275,7 +4318,7 @@ function reportHtml(d, range) {
     (!np && sm.hidden ? '<div class="hint">' + icon('info', 'i-sm') + ' ' + esc(t('pv_hidden_note', { n: sm.hidden })) + '</div>' : '') +
     (!np && sm.unpriced ? '<div class="hint rep-warn">' + icon('info', 'i-sm') + ' ' + esc(t('rep_unpriced', { n: sm.unpriced })) + '</div>' : '') +
     (!np && sm.notCharged ? '<div class="hint">' + icon('info', 'i-sm') + ' ' + esc(t('ch_not_charged_note', { n: sm.notCharged, c: t('ch_' + d.charge) })) + '</div>' : '') +
-    reqs + cust +
+    typeBox + pend + reqs + cust +
     (np ? '' : '<div class="rep-grand"><span>' + esc(t('rep_total')) + '</span><b>' + fmtNum(sm.total, 2) + cur + '</b></div>' +
       (hasCost && sm.custodyTotal ? '<div class="rep-grand"><span>' + esc(t('ch_grand_with_custody')) + '</span><b>' + fmtNum(sm.total + sm.custodyTotal, 2) + cur + '</b></div>' : '')) + top +
     '<p class="hint rep-note">' + esc(t(np ? 'rep_note_np' : 'rep_note')) + '</p></div>';
@@ -4380,18 +4423,52 @@ function printReport(html) {
 }
 function exportReportCsv(d, range) {
   if (!d) return;
-  const q = v => '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"';
-  const lines = [[t('rep_title'), d.doctor, periodLabel(range)].map(q).join(','),
-    ['#', t('date'), t('branch'), t('clinic'), t('status'), t('items'), mrtText('المستلم الأصلي','Gross received'), mrtText('الكمية المرتجعة للتموين','Returned quantity'), mrtText('صافي الكمية','Net quantity')].concat(noPrices() ? [] : [t('rep_price'), t('rep_line_total')]).map(q).join(',')];
-  d.rows.forEach(r => r.items.forEach(it => lines.push([r.id, fmtDate(r.date), r.branch, r.clinic, statusLabel(r.status), it.item, it.receivedQty === undefined ? it.qty : it.receivedQty, it.returnedQty || 0, it.qty].concat(noPrices() ? [] : (it.priceHidden ? ['—', '—'] : [it.price, it.total])).map(q).join(','))));
-  lines.push(['', '', '', '', '', t('rep_total'), '', '', d.summary.qty].concat(noPrices() ? [] : ['', d.summary.total]).map(q).join(','));
-  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const np = noPrices(), typeName = v => v === 'عهدة' ? t('ch_custody_line') : v || '—';
+  const tp = d.types || [], mat = tp.find(x => x.type === 'ماتيريال') || { qty: 0, value: 0, lines: 0, valueShare: 0, qtyShare: 0, charged: 0 };
+  const allQ = tp.reduce((a, x) => a + x.qty, 0), allV = tp.reduce((a, x) => a + x.value, 0);
+  // 1) الملخص
+  const sum = [[t('rep_doctor'), d.doctor], [t('rep_period'), periodLabel(range)], [t('ch_label'), t('ch_' + (d.charge || 'all'))],
+    [t('dx_basis'), d.basis ? t(d.basis === 'clinic' ? 'bill_clinic' : 'bill_box') + (d.basisClinic ? ' — ' + d.basisClinic : '') : '—'],
+    [t('rep_generated'), fmtDateTime(d.generatedAt)], ['', ''],
+    [t('rep_requests'), d.summary.requests], [t('dx_all_units'), allQ]].concat(np ? [] : [[t('dx_all_value'), allV]]).concat([['', '']]);
+  tp.forEach(x => {
+    sum.push([typeName(x.type) + ' — ' + t('dx_units'), x.qty], [typeName(x.type) + ' — ' + t('dx_qty_share'), x.qtyShare + '%']);
+    if (!np) sum.push([typeName(x.type) + ' — ' + t('dx_value'), x.value], [typeName(x.type) + ' — ' + t('dx_value_share'), x.valueShare + '%'], [typeName(x.type) + ' — ' + t('dx_charged'), x.charged]);
+  });
+  sum.push(['', '']);
+  if (!np) sum.push([t('dx_total_charged'), d.summary.total]);
+  if (!np && d.summary.custodyTotal) sum.push([t('ch_custody_total'), d.summary.custodyTotal], [t('ch_grand_with_custody'), round2(d.summary.total + d.summary.custodyTotal)]);
+  sum.push([t('dx_pending'), (d.pending || []).reduce((a, x) => a + x.qty, 0) + ' ' + t('dx_units_short')]);
+  if (!np && d.pendingValue) sum.push([t('dx_pending_value'), d.pendingValue]);
+  sum.push(['', ''], [t('dx_note'), t('dx_note_txt')]);
+  // 2) كل الأصناف بطلباتها
+  const lh = ['#', t('date'), t('branch'), t('clinic'), t('dx_ordered_by'), t('nurse'), t('type'), t('status'), t('items'), t('dx_item_type'), t('fn_category'),
+    t('dx_requested'), t('dx_approved'), t('dx_received'), t('dx_returned'), t('dx_net')].concat(np ? [] : [t('rep_price'), t('dx_value'), t('dx_charged')]).concat([t('dx_charged_q')]);
+  const lines = [];
+  d.rows.forEach(r => r.items.forEach(it => lines.push([r.id, fmtDate(r.date), r.branch || '', r.clinic || '', r.orderedBy || '', r.nurse || '', r.type || '', statusLabel(r.status), it.item, typeName(it.type), it.category || '',
+    it.requestedQty || 0, it.approvedQty || 0, it.receivedQty === undefined ? it.qty : it.receivedQty, it.returnedQty || 0, it.qty]
+    .concat(np ? [] : [it.priceHidden ? '' : it.unitPrice || 0, it.priceHidden ? '' : it.value || 0, it.priceHidden ? '' : it.total || 0])
+    .concat([it.company ? t('ch_custody_line') : it.notCharged ? t('no') : t('yes')]))));
+  // 3) حسب الصنف
+  const by = {};
+  d.rows.forEach(r => r.items.forEach(it => { const k = it.item; const b = by[k] || (by[k] = { item: k, type: it.type, qty: 0, value: 0, charged: 0, reqs: {} }); b.qty += it.qty; b.value += it.value || 0; b.charged += it.total || 0; b.reqs[r.id] = 1; }));
+  const ih = [t('items'), t('dx_item_type'), t('dx_net'), t('dx_requests_n')].concat(np ? [] : [t('dx_value'), t('dx_charged')]).concat([t('dx_requests_ids')]);
+  const items = Object.values(by).sort((a, b) => (a.type === 'ماتيريال' ? 0 : 1) - (b.type === 'ماتيريال' ? 0 : 1) || b.value - a.value || b.qty - a.qty)
+    .map(b => [b.item, typeName(b.type), b.qty, Object.keys(b.reqs).length].concat(np ? [] : [round2(b.value), round2(b.charged)]).concat([Object.keys(b.reqs).join('، ')]));
+  const sheets = [{ name: t('dx_sheet_sum'), head: [t('dx_field'), t('dx_val')], rows: sum, widths: [40, 34], filter: false },
+    { name: t('dx_sheet_lines'), head: lh, rows: lines, widths: [16, 11, 11, 18, 18, 14, 8, 14, 32, 11, 14, 8, 8, 8, 8, 8, 9, 10, 10, 9] },
+    { name: t('dx_sheet_items'), head: ih, rows: items, widths: [34, 11, 9, 8, 11, 11, 40] }];
+  if ((d.pending || []).length) sheets.push({ name: t('dx_sheet_pending'), head: ['#', t('date'), t('items'), t('dx_item_type'), t('dx_pending_q')].concat(np ? [] : [t('dx_value')]),
+    rows: d.pending.map(x => [x.id, fmtDate(x.date), x.item, typeName(x.type), x.qty].concat(np ? [] : [x.value || 0])), widths: [16, 11, 32, 11, 10, 11] });
+  if ((d.custody || []).length) sheets.push({ name: t('ch_custody_title'), head: [t('as_item'), t('as_serial'), t('clinic'), t('as_issued_at'), t('qty')].concat(np ? [] : [t('rep_line_total')]),
+    rows: d.custody.map(a => [a.item, a.serial || '', a.clinic, fmtDate(a.issuedAt), a.qty].concat(np ? [] : [a.cost || 0])), widths: [30, 14, 18, 12, 6, 11] });
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'report-' + (d.doctor || 'doctor').replace(/[^\w\u0600-\u06FF-]+/g, '_') + '-' + (range.from || 'all') + '_' + range.to + '.csv';
+  a.href = URL.createObjectURL(xlsxBook(sheets));
+  a.download = 'doctor-report-' + (range.from || 'all') + '_' + (range.to || todayStr()) + '.xlsx';
   document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
+const round2 = v => Math.round((Number(v) || 0) * 100) / 100;
 
 /* =====================================================================
    REPORTS — إحصائيات الجودة والإدارة التنفيذية + تقرير طبيب من قائمة منسدلة
@@ -6851,7 +6928,7 @@ function fnHtml(d, range) {
     '</div>' +
     billingHtml(d.billing) + docBranchHtml(d.docBranches) +
     '<div class="grid-2">' +
-      '<section class="card"><div class="card-head"><h3>' + icon('steth') + esc(t('rp_by_doctor')) + '</h3></div><div class="card-body">' + rpTable(d.doctors.slice(0, 15), areaCols('rep_doctor')) + '</div></section>' +
+      '<section class="card"><div class="card-head"><div><h3>' + icon('steth') + esc(t('rp_by_doctor')) + '</h3><div class="hint">' + esc(t('fn_doc_all_hint')) + '</div></div></div><div class="card-body">' + rpTable(d.doctors.slice(0, 15), areaCols('rep_doctor')) + '</div></section>' +
       '<section class="card"><div class="card-head"><h3>' + icon('package') + esc(t('rep_top')) + '</h3></div><div class="card-body">' +
         rpTable(d.topItems, [{ h: t('items'), v: r => '<b>' + esc(r.item) + '</b>' }, { h: t('rep_qty'), num: 1, v: r => fmtNum(r.qty, 0) }, { h: t('rp_value'), num: 1, v: r => '<b>' + fmtNum(r.value, 2) + '</b>' }]) + '</div></section>' +
     '</div>';
@@ -11412,6 +11489,24 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { fn_doc_all_hint: 'كل المستلم في طلباته (مستهلك + ماتيريال) بغض النظر عن الحسبة — المبلغ المحسوب عليه في «الحسبة على الأطباء» وتقرير الطبيب' });
+Object.assign(I18N.en, { fn_doc_all_hint: 'Everything received on his requests (consumables + material) regardless of the charge rule — what is billed to him is in «Doctor billing» and the doctor report' });
+Object.assign(I18N.ar, { dx_basis: 'أساس الفوترة', dx_all_units: 'كل القطع المستلمة (صافي)', dx_all_value: 'قيمة كل المستلم (صافي)', dx_units: 'القطع', dx_units_short: 'قطعة', dx_qty_share: 'النسبة بالعدد',
+  dx_value: 'القيمة', dx_value_share: 'النسبة بالقيمة', dx_charged: 'المحسوب عليه', dx_total_charged: 'الإجمالي المحسوب على الطبيب', dx_pending: 'معتمد لم يُستلم بعد (لا يُحسب الآن)',
+  dx_pending_value: 'قيمة المعتمد غير المستلم', dx_note: 'ملاحظة', dx_note_txt: 'الحسبة على المستلم فعلاً بعد خصم المرتجع الذي استلمه التموين — لا على المعتمد. الطلب حسب شهر رفعه، ويُفوتر على طبيب البوكس أو الطبيب الثابت للعيادة.',
+  dx_ordered_by: 'طلبه', dx_item_type: 'التصنيف', dx_requested: 'المطلوب', dx_approved: 'المعتمد', dx_received: 'المستلم', dx_returned: 'المرتجع', dx_net: 'الصافي',
+  dx_charged_q: 'يُحسب عليه؟', dx_requests_n: 'عدد الطلبات', dx_requests_ids: 'أرقام الطلبات', dx_pending_q: 'الكمية المتبقية', dx_sheet_sum: 'الملخص', dx_sheet_lines: 'كل الأصناف',
+  dx_sheet_items: 'حسب الصنف', dx_sheet_pending: 'لم يُستلم بعد', dx_field: 'البند', dx_val: 'القيمة', dx_box_title: 'تركيبة البوكس', dx_box_sub: 'نسبة الماتيريال والمستهلك من كل ما استلمه (صافي)',
+  dx_pending_note: '{n} قطعة معتمدة لم تُستلم بعد {v} — لا تُحسب الآن، وتُحسب في هذا الشهر عند استلامها', yes: 'نعم', no: 'لا' });
+Object.assign(I18N.en, { dx_basis: 'Billing basis', dx_all_units: 'All units received (net)', dx_all_value: 'Value of everything received (net)', dx_units: 'Units', dx_units_short: 'units', dx_qty_share: 'Share by count',
+  dx_value: 'Value', dx_value_share: 'Share by value', dx_charged: 'Charged', dx_total_charged: 'Total charged to the doctor', dx_pending: 'Approved, not yet received (not charged yet)',
+  dx_pending_value: 'Value approved, not received', dx_note: 'Note', dx_note_txt: 'Charged on what was actually received, net of returns procurement received — not on approval. Requests count in their submission month and bill to the box doctor or the clinic’s fixed doctor.',
+  dx_ordered_by: 'Ordered by', dx_item_type: 'Type', dx_requested: 'Requested', dx_approved: 'Approved', dx_received: 'Received', dx_returned: 'Returned', dx_net: 'Net',
+  dx_charged_q: 'Charged?', dx_requests_n: 'Requests', dx_requests_ids: 'Request IDs', dx_pending_q: 'Remaining qty', dx_sheet_sum: 'Summary', dx_sheet_lines: 'All items',
+  dx_sheet_items: 'By item', dx_sheet_pending: 'Not received yet', dx_field: 'Field', dx_val: 'Value', dx_box_title: 'Box composition', dx_box_sub: 'Material vs consumables share of everything received (net)',
+  dx_pending_note: '{n} approved unit(s) not received yet {v} — not charged now; charged in this month once received', yes: 'Yes', no: 'No' });
+Object.assign(I18N.ar, { tr_tag: 'محوّل من {from}', tr_tag_hint: 'هذا الطلب حُوّل من حساب {from} إلى {to} بواسطة {by} في {d} — رُفع وتابعته {from} قبل النقل، و{to} تكمّله فقط' });
+Object.assign(I18N.en, { tr_tag: 'Transferred from {from}', tr_tag_hint: 'Moved from {from} to {to} by {by} on {d} — raised and handled by {from} before the move; {to} only completes it' });
 Object.assign(I18N.ar, { tr_btn: 'نقل الطلبات', tr_btn_h: 'نقل الطلبات المعلقة لحساب آخر (مثلاً ممرضة استقالت)', tr_title: 'نقل الطلبات المعلقة', tr_to: 'تُنقل إلى',
   tr_pick: 'اختر الحساب اللي يكمّلها', tr_all: 'كل الطلبات المعلقة ({n})', tr_go: 'نقل', tr_none: 'لا توجد طلبات معلقة على هذا الحساب ✓',
   tr_hint: 'المعلّق: بانتظار اعتماد الطبيب، مرجّع لها، قيد التجهيز، أو بانتظار الاستلام. الطلبات المستلمة تبقى باسمها في السجل.',

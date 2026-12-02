@@ -35,7 +35,7 @@ const SCHEMA = {
                  'PrepAt', 'VendorWaitAt', 'VendorReceivedAt', 'ReviewAt', 'ReviewedAt',
                  'RejectionReason', 'ReceiptURL', 'Branch', 'ApprovedAt', 'ClientKey', 'Department', 'Backdated',
                  'CancelReason', 'CancelledAt', 'CancelledBy', 'Approver',
-                 'Exempt', 'Flow', 'DuplicateOf'], // DuplicateOf: أُلغي لأنه مكرر والمتبقي يُرسل من هذا الطلب · Flow: مسار الطلب كما كان وقت رفعه (من «مسارات الطلبات») · Exempt = نعم: طارئ كل أصنافه «مستهلك مستثنى» — لا يُحسب من حد الطوارئ // Approver: «مدير الفرع» لطلبات الهاوس كيبر (فارغ = الطبيب)
+                 'Exempt', 'Flow', 'DuplicateOf', 'TransferredFrom', 'TransferredAt', 'TransferredBy'], // Transferred*: نُقل من حساب (ممرضة غادرت) لحساب يكمّله // DuplicateOf: أُلغي لأنه مكرر والمتبقي يُرسل من هذا الطلب · Flow: مسار الطلب كما كان وقت رفعه (من «مسارات الطلبات») · Exempt = نعم: طارئ كل أصنافه «مستهلك مستثنى» — لا يُحسب من حد الطوارئ // Approver: «مدير الفرع» لطلبات الهاوس كيبر (فارغ = الطبيب)
   // ItemStatus: حالة الصنف داخل الطلبية (قيد التجهيز / بانتظار المندوب / استلم المندوب) قبل إرساله
   RequestItems: ['RequestID', 'ItemName', 'RequestedQty', 'ApprovedQty', 'ReceivedQty', 'DispatchedAt', 'DispatchBatch', 'ItemStatus', 'ItemStatusAt', 'ItemStatusBy',
                  'SubstituteOf', 'SubStatus', 'SubNote', 'SubBy', 'SubAt', // البديل: سطر جديد يشير لاسم الصنف الأصلي
@@ -2789,7 +2789,8 @@ function mapRequest_(r) {
     signature: str_(r.SignatureURL), receiptUrl: str_(r.ReceiptURL),
     rejectionReason: str_(r.RejectionReason),
     cancelReason: str_(r.CancelReason), cancelledAt: r.CancelledAt, cancelledBy: str_(r.CancelledBy), duplicateOf: str_(r.DuplicateOf),
-    backdated: isBackdated_(r), exempt: isYes_(r.Exempt)
+    backdated: isBackdated_(r), exempt: isYes_(r.Exempt),
+    transferredFrom: str_(r.TransferredFrom), transferredAt: r.TransferredAt || '', transferredBy: str_(r.TransferredBy)
   };
 }
 
@@ -7333,15 +7334,21 @@ function getDoctorReport_(user, opts) {
   getCatalog_(true).forEach(function (c) { cat[c.name.toLowerCase()] = c; });
   const badPrices = {};
   const byReq = itemsByRequest_();
-  const reqs = queryRequests_(isDoctor ? { doctorUser: user } : {}).filter(function (r) {
+  const docNames = isDoctor ? (doctorNamesFor_(user).length ? doctorNamesFor_(user) : [user.name]) : [doctor];
+  // نفس نسبة المالية («الحسبة على الأطباء»): الطلب يُحسب على من يُفوتر عليه (طبيب البوكس، أو الطبيب الثابت للعيادة)
+  const bill = billingIndex_();
+  const reqs = queryRequests_({}).filter(function (r) {
     if (isOff_(r.status)) return false;
-    if (doctor && r.doctor !== doctor) return false;
+    if (docNames.indexOf(billedTo_(r, bill)) === -1) return false;
     const ms = toMs_(r.submittedAt || r.date);
     return (!from || ms >= from.getTime()) && (!to || ms <= to.getTime());
   });
   const top = {};
   const sum = { requests: 0, lines: 0, qty: 0, total: 0, unpriced: 0, hidden: 0, notCharged: 0 };
-  const docNames = isDoctor ? (doctorNamesFor_(user).length ? doctorNamesFor_(user) : [user.name]) : [doctor];
+  // لكل نوع (ماتيريال / مستهلك / أدوات): الكمية الصافية وقيمتها الكاملة (للنسبة من البوكس) وما يُحسب منها
+  const byType = {};
+  const pending = []; // معتمد لم يُستلم بعد: لا يُحسب الآن، يُحسب عند استلامه
+  let pendingValue = 0;
   const docRec = allDoctors_().filter(function (d) { return d.name === docNames[0]; })[0];
   const charge = docRec ? docRec.charge : 'all';
   const rows = reqs.map(function (r) {
@@ -7349,7 +7356,11 @@ function getDoctorReport_(user, opts) {
       const name = str_(it.ItemName);
       const c = cat[name.toLowerCase()] || {};
       const qty = receivedQty_(it); // المستلم فعلاً — ما لم يصل أو رُفض عند الاستلام لا يُحسب
-      const returned = returnedQty_(it); if (!qty && !returned) return null;
+      const returned = returnedQty_(it);
+      const ty = c.asset ? 'عهدة' : (c.type || ITEM_TYPES_[0]);
+      const waiting = r.status === ST.RECEIVED ? 0 : Math.max(0, targetQty_(it) - grossReceivedQty_(it));
+      if (waiting && !c.asset) { const pv = c.priceHidden ? 0 : round2_(waiting * unitPrice_(it, Number(c.price) || 0)); pendingValue = round2_(pendingValue + pv); pending.push({ id: r.id, date: r.submittedAt || r.date, item: name, type: ty, qty: waiting, value: c.priceHidden ? null : pv }); }
+      if (!qty && !returned) return null;
       const hidden = !!c.priceHidden; // السعر خارج صلاحية الطبيب: لا يظهر ولا يدخل في الإجمالي
       // نوع لا يُحسب على هذا الطبيب (حسبة المالية): يظهر في التقرير بلا قيمة
       const off = !c.asset && !charged_(charge, c.type);
@@ -7357,6 +7368,11 @@ function getDoctorReport_(user, opts) {
       // العهدة لا تُحسب هنا كمستهلك: قيمتها في قسم «العهدة المصروفة عليه» (مرة واحدة)
       const price = c.asset || hidden || off ? 0 : unitPrice_(it, Number(c.price) || 0); // سعر الاستلام المثبّت
       const total = round2_(qty * price);
+      const fullValue = c.asset || hidden ? 0 : round2_(qty * unitPrice_(it, Number(c.price) || 0)); // القيمة الكاملة ولو لا تُحسب عليه (للنسبة)
+      if (!c.asset) {
+        const b = byType[ty] || (byType[ty] = { type: ty, lines: 0, qty: 0, value: 0, charged: 0 });
+        b.lines++; b.qty += qty; b.value = round2_(b.value + fullValue); b.charged = round2_(b.charged + total);
+      }
       if (hidden) sum.hidden++;
       else if (!price && !c.asset && !off) sum.unpriced++;
       if (c.priceIssue) badPrices[name] = c.priceIssue;
@@ -7364,14 +7380,20 @@ function getDoctorReport_(user, opts) {
       top[k] = top[k] || (hidden ? { item: name, qty: 0, priceHidden: true } : { item: name, qty: 0, total: 0 });
       top[k].qty += qty; if (!hidden) top[k].total = round2_(top[k].total + total);
       sum.lines++; sum.qty += qty;
-      return hidden ? { item: name, commercial: c.commercial || '', category: c.category || '', qty: qty, returnedQty: returned, receivedQty: grossReceivedQty_(it), priceHidden: true, company: !!c.asset, notCharged: off }
-        : { item: name, commercial: c.commercial || '', category: c.category || '', qty: qty, returnedQty: returned, receivedQty: grossReceivedQty_(it), price: price, total: total, company: !!c.asset, notCharged: off };
+      const base = { item: name, commercial: c.commercial || '', category: c.category || '', type: ty, requestedQty: Math.floor(num_(it.RequestedQty) || 0), approvedQty: targetQty_(it),
+        qty: qty, returnedQty: returned, receivedQty: grossReceivedQty_(it), company: !!c.asset, notCharged: off };
+      return hidden ? Object.assign(base, { priceHidden: true }) : Object.assign(base, { price: price, unitPrice: unitPrice_(it, Number(c.price) || 0), total: total, value: fullValue });
     }).filter(Boolean);
     const total = round2_(items.reduce(function (a, i) { return a + (i.total || 0); }, 0));
     if (items.length) sum.requests++;
     sum.total = round2_(sum.total + total);
-    return { id: r.id, date: r.submittedAt || r.date, clinic: r.clinic, branch: r.branch, type: r.type, status: r.status, items: items, total: total };
+    return { id: r.id, date: r.submittedAt || r.date, clinic: r.clinic, branch: r.branch, type: r.type, status: r.status, orderedBy: r.doctor, nurse: r.nurse, items: items, total: total };
   }).filter(function (r) { return r.items.length; }).sort(function (a, b) { return toMs_(a.date) - toMs_(b.date); });
+  // نسبة كل نوع من البوكس: بالقيمة وبالكمية (من كل المستلم الصافي، ما يُحسب وما لا يُحسب)
+  const allV = Object.keys(byType).reduce(function (a, k) { return a + byType[k].value; }, 0), allQ = Object.keys(byType).reduce(function (a, k) { return a + byType[k].qty; }, 0);
+  const types = Object.keys(byType).map(function (k) { const b = byType[k]; b.valueShare = allV ? Math.round(b.value / allV * 1000) / 10 : 0; b.qtyShare = allQ ? Math.round(b.qty / allQ * 1000) / 10 : 0; return b; })
+    .sort(function (a, b) { return (a.type === ITEM_TYPES_[1] ? 0 : 1) - (b.type === ITEM_TYPES_[1] ? 0 : 1) || b.value - a.value; });
+  const billing = bill.doctors[docNames[0]] || {};
   // العهدة المصروفة على الطبيب (من التموين مباشرة أو من طلباته) — حسب تاريخ الصرف في الفترة
   const showCost = priceVisible_();
   const custody = read_('Assets').rows.map(mapAsset_).filter(function (a) {
@@ -7386,7 +7408,8 @@ function getDoctorReport_(user, opts) {
   sum.custodyUnits = custody.reduce(function (x, a) { return x + a.qty; }, 0);
   if (showCost) sum.custodyTotal = round2_(custody.reduce(function (x, a) { return x + (a.cost || 0); }, 0));
   return {
-    doctor: isDoctor ? user.name : doctor, charge: charge, custody: custody,
+    doctor: isDoctor ? user.name : doctor, charge: charge, custody: custody, types: types, basis: billing.basis || '', basisClinic: billing.clinic || '',
+    pending: NO_PRICES_ ? pending.map(function (x) { return Object.assign({}, x, { value: null }); }) : pending, pendingValue: NO_PRICES_ ? null : pendingValue,
     from: from, to: to, generatedAt: new Date(), rows: rows, summary: sum,
     badPrices: Object.keys(badPrices).map(function (k) { return { item: k, issue: badPrices[k] }; }),
     top: Object.keys(top).map(function (k) { return top[k]; }).sort(function (a, b) { return (NO_PRICES_ ? 0 : (b.total || 0) - (a.total || 0)) || b.qty - a.qty; }).slice(0, 8)
@@ -7455,14 +7478,14 @@ function getStatsReport_(user, opts) {
   const docCharge = {};
   allDoctors_().forEach(function (d) { docCharge[d.name] = d.charge; });
   reqs.forEach(function (r) {
-    let value = 0, qty = 0, billValue = 0;
+    let value = 0, qty = 0, billValue = 0, billQty = 0;
     const who = isOff_(r.status) ? '' : billedTo_(r, bill);
     if (!isOff_(r.status)) {
       (byReq[r.id] || []).forEach(function (it) {
         // القيمة على المستلم فعلاً فقط: ما لم يصل أو رُفض عند الاستلام لا يُحسب
         const q = receivedQty_(it), n = str_(it.ItemName), k = n.toLowerCase(), v = round2_(q * unitPrice_(it, cat[k] || 0));
         value += v; qty += q;
-        if (!who || charged_(docCharge[who], ctype[k])) billValue += v; // حسبة الطبيب: ما لا يُحسب عليه لا يدخل حسابه
+        if (!who || charged_(docCharge[who], ctype[k])) { billValue += v; billQty += q; } // حسبة الطبيب: ما لا يُحسب عليه لا يدخل حسابه
         if (who && v && charged_(docCharge[who], ctype[k])) {
           const db = byDocBranch[who] || (byDocBranch[who] = {});
           const cell = db[r.branch || '—'] || (db[r.branch || '—'] = { consumable: 0, material: 0, tools: 0 });
@@ -7486,7 +7509,7 @@ function getStatsReport_(user, opts) {
       const bk = who || '';
       const e = byBill[bk] || (byBill[bk] = { name: who, basis: who && bill.doctors[who] ? bill.doctors[who].basis : '', clinic: who && bill.doctors[who] ? bill.doctors[who].clinic : '',
         charge: who ? docCharge[who] || 'all' : '', requests: 0, value: 0, qty: 0 });
-      e.requests++; e.value = round2_(e.value + round2_(billValue)); e.qty += qty;
+      e.requests++; e.value = round2_(e.value + round2_(billValue)); e.qty += billQty;
     }
     statuses[r.status] = (statuses[r.status] || 0) + 1;
     [sum, byDoc[r.doctor || CLINIC_ONLY_LABEL] = byDoc[r.doctor || CLINIC_ONLY_LABEL] || bucket(), byBranch[r.branch || '—'] = byBranch[r.branch || '—'] || bucket(),
@@ -8048,11 +8071,12 @@ function transferRequests_(user, payload) {
   const scr = function (r) { return r ? roleScreen_(r.Role) : ''; };
   if (src && scr(src) !== scr(dst)) throw new Error('ERR_TRANSFER_ROLE');
   const moved = withLock_(function () {
-    const t = read_('Requests'), ups = [];
+    const t = tableWithCols_('Requests'), ups = [], at = new Date();
     t.rows.forEach(function (r) {
       if (ids.indexOf(str_(r.RequestID)) === -1) return;
       if (str_(r.Nurse) !== from || TRANSFERABLE_ST_.indexOf(str_(r.Status) || ST.NEW) === -1) throw new Error('ERR_BAD_TRANSITION:' + str_(r.RequestID));
-      ups.push({ row: r, obj: { Nurse: to } });
+      // أول صاحب للطلب يبقى محفوظاً لو نُقل أكثر من مرة
+      ups.push({ row: r, obj: { Nurse: to, TransferredFrom: str_(r.TransferredFrom) || from, TransferredAt: at, TransferredBy: user.name } });
     });
     if (ups.length !== ids.length) throw new Error('ERR_NOT_FOUND');
     setMany_(t, ups);
