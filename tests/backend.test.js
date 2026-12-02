@@ -1717,6 +1717,28 @@ test('doctor charge: price locked at receipt — a later catalog price change do
   assert.equal(val(), 220, 'new receipt uses the new price (120 + 100)');
 });
 
+test('transfer open requests from a nurse who left to another nurse: only pending ones move, received stay; logged and visible to the new nurse', () => {
+  const { api, login, gas, ctx } = boot();
+  const ut = gas.ss.getSheetByName('Users'), uh = ut._data[0];
+  const r0 = uh.map(() => ''); r0[uh.indexOf('Name')] = 'هيا'; r0[uh.indexOf('Password')] = '9191'; r0[uh.indexOf('Role')] = 'ممرضة'; r0[uh.indexOf('Clinic')] = 'عيادة الأسنان 1'; ut._data.push(r0);
+  ctx.onEdit({ range: { getSheet: () => ut } });
+  const n = login('سارة', '1111'), a = login('المدير', '1234'), haya = login('هيا', '9191');
+  const mk = q => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'شهري', items: [{ name: 'DENTAL FLOSS', qty: q }] }).id;
+  const done = mk(1);
+  { const t = gas.ss.getSheetByName('Requests'), h = t._data[0]; t._data.find(r => r[h.indexOf('RequestID')] === done)[h.indexOf('Status')] = 'تم الاستلام'; ctx.onEdit({ range: { getSheet: () => t } }); }
+  const open1 = mk(2), open2 = mk(3);
+  const list = api(a, 'getOpenRequestsOf', 'سارة').map(r => r.id).sort();
+  assert.deepEqual(list, [open1, open2].sort(), 'received requests are not listed');
+  throwsCode(() => api(n, 'transferRequests', { from: 'سارة', to: 'هيا', ids: [open1] }), 'ERR_FORBIDDEN');
+  throwsCode(() => api(a, 'transferRequests', { from: 'سارة', to: 'المدير', ids: [open1] }), 'ERR_TRANSFER_ROLE');
+  throwsCode(() => api(a, 'transferRequests', { from: 'سارة', to: 'هيا', ids: [done] }), 'ERR_BAD_TRANSITION');
+  const res = api(a, 'transferRequests', { from: 'سارة', to: 'هيا', ids: [open1, open2] });
+  assert.deepEqual([res.moved.sort(), res.left], [[open1, open2].sort(), []]);
+  assert.deepEqual(api(haya, 'getMyRequests').map(r => r.id).sort(), [open1, open2].sort(), 'the new nurse sees them to complete');
+  assert.ok(api(n, 'getMyRequests', { archive: true }).some(r => r.id === done), 'history stays with the old account');
+  assert.ok(rows(gas, 'Comments').some(c => c.RequestID === open1 && /نُقل الطلب من سارة إلى هيا/.test(c.Message)));
+});
+
 test('minimum order quantity per item: set from the catalog, shown to the nurse, enforced on create and edit', () => {
   const { api, login } = boot(g => {
     g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price'], [['PROPHY PASTE', '', '', 60], ['DENTAL FLOSS', '', '', 10]]);

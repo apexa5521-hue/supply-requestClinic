@@ -9084,9 +9084,43 @@ function renderUsers() {
     list.map(u => '<tr><td><div class="row" style="gap:10px"><span class="avatar" style="width:30px;height:30px;border-radius:9px;font-size:12px">' + esc(initials(u.name)) + '</span><b>' + esc(u.name) + '</b></div></td>' +
       '<td><span class="badge" style="--tone:' + (SCREEN_TONE[u.screen] || 'var(--t-gray)') + '"><i class="dot"></i>' + esc(u.role) + '</span>' + (u.branch ? ' ' + branchTag(u.branch) : '') + (u.department && u.screen !== 'nurse' ? ' ' + deptTag(u.department, true) : '') + ((u.screen === 'doctor' || u.screen === 'branch') && u.priceView === 'all' ? ' <span class="tag pv">' + icon('cart') + esc(t('pv_all')) + '</span>' : '') + '</td>' +
       '<td style="max-width:240px">' + (u.screen === 'doctor' ? linkCell(u) : esc(u.clinic || '—')) + '</td><td class="muted" style="font-size:12.5px">' + esc(u.email || '—') + '</td>' +
-      '<td class="num"><button class="btn btn-ghost btn-sm" data-act="userEdit" data-name="' + esc(u.name) + '">' + icon('edit', 'i-sm') + esc(t('edit')) + '</button></td></tr>').join('') +
+      '<td class="num">' + (['nurse', 'lab', 'housekeeper'].indexOf(u.screen) !== -1 ? '<button class="btn btn-ghost btn-sm" data-act="userTransfer" data-name="' + esc(u.name) + '" title="' + esc(t('tr_btn_h')) + '">' + icon('refresh', 'i-sm') + esc(t('tr_btn')) + '</button>' : '') +
+        '<button class="btn btn-ghost btn-sm" data-act="userEdit" data-name="' + esc(u.name) + '">' + icon('edit', 'i-sm') + esc(t('edit')) + '</button></td></tr>').join('') +
     '</tbody></table></div>' : emptyState('users', t('no_match'));
 }
+/* نقل الطلبات المعلقة من حساب (ممرضة استقالت) إلى حساب آخر يكمّلها */
+ACT.userTransfer = el => {
+  const from = el.dataset.name, src = S.admin.users.find(u => u.name === from) || {};
+  const targets = S.admin.users.filter(u => u.name !== from && u.screen === src.screen).sort((a, b) => a.name.localeCompare(b.name));
+  const m = openModal({ title: esc(t('tr_title')), sub: esc(from), icon: 'refresh', size: 'lg', body: skeletonList(2),
+    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="trOk" disabled>' + icon('refresh', 'i-sm') + esc(t('tr_go')) + '</button>' });
+  const draw = list => {
+    if (!list.length) { $('.modal-body', m.el).innerHTML = emptyState('checkc', t('tr_none')); $('#trOk', m.el).disabled = true; return; }
+    $('.modal-body', m.el).innerHTML = '<div class="stack" style="gap:12px"><div class="hint">' + icon('info', 'i-sm') + ' ' + esc(t('tr_hint')) + '</div>' +
+      '<div class="field"><label for="trTo">' + esc(t('tr_to')) + '</label><select class="select" id="trTo"><option value="">' + esc(t('tr_pick')) + '</option>' +
+        targets.map(u => '<option value="' + esc(u.name) + '">' + esc(u.name + (u.clinic ? ' — ' + u.clinic : '')) + '</option>').join('') + '</select></div>' +
+      '<label class="nt-ck"><input type="checkbox" class="check" id="trAll" checked> <b>' + esc(t('tr_all', { n: list.length })) + '</b></label>' +
+      '<div class="list">' + list.map(r => '<label class="row tr-row" style="gap:10px;padding:8px 4px;border-bottom:1px solid var(--line)"><input type="checkbox" class="check tr-id" value="' + esc(r.id) + '" checked>' +
+        '<b class="mono">' + esc(r.id) + '</b> ' + badge(r.status) + ' <span class="muted">' + esc([r.clinic, r.doctor, r.type].filter(Boolean).join(' · ')) + ' · ' + esc(fmtDate(r.date)) + '</span></label>').join('') + '</div>' +
+      '<div class="field-error hidden" id="trErr">' + icon('alert', 'i-sm') + '<span></span></div></div>';
+    const sync = () => { $('#trOk', m.el).disabled = !$('#trTo', m.el).value || !$$('.tr-id:checked', m.el).length; };
+    $('#trAll', m.el).addEventListener('change', e => { $$('.tr-id', m.el).forEach(c => { c.checked = e.target.checked; }); sync(); });
+    $$('.tr-id', m.el).forEach(c => c.addEventListener('change', sync));
+    $('#trTo', m.el).addEventListener('change', sync);
+  };
+  call('getOpenRequestsOf', from).then(draw).catch(e => { $('.modal-body', m.el).innerHTML = emptyState('alert', errMsg(e)); });
+  $('#trOk', m.el).addEventListener('click', e => {
+    const b = e.currentTarget, to = $('#trTo', m.el).value, ids = $$('.tr-id:checked', m.el).map(c => c.value);
+    confirmDialog(t('tr_confirm', { n: ids.length, from: from, to: to }), { ok: t('tr_go') }).then(ok => {
+      if (!ok) return;
+      busy(b, true);
+      call('transferRequests', { from: from, to: to, ids: ids }).then(res => {
+        busy(b, false); toast(t('tr_done', { n: res.moved.length, to: to }), 'success');
+        if (res.left.length) draw(res.left); else closeModal(m);
+      }).catch(er => { busy(b, false); const x = $('#trErr', m.el); if (x) { x.querySelector('span').textContent = errMsg(er); x.classList.remove('hidden'); } });
+    });
+  });
+};
 function linkCell(u) {
   const l = u.linked || [];
   return l.length ? '<span class="muted" style="font-size:12.5px">' + icon('link', 'i-sm') + ' ' + esc(l.join('، ')) + '</span>'
@@ -11378,6 +11412,16 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { tr_btn: 'نقل الطلبات', tr_btn_h: 'نقل الطلبات المعلقة لحساب آخر (مثلاً ممرضة استقالت)', tr_title: 'نقل الطلبات المعلقة', tr_to: 'تُنقل إلى',
+  tr_pick: 'اختر الحساب اللي يكمّلها', tr_all: 'كل الطلبات المعلقة ({n})', tr_go: 'نقل', tr_none: 'لا توجد طلبات معلقة على هذا الحساب ✓',
+  tr_hint: 'المعلّق: بانتظار اعتماد الطبيب، مرجّع لها، قيد التجهيز، أو بانتظار الاستلام. الطلبات المستلمة تبقى باسمها في السجل.',
+  tr_confirm: 'نقل {n} طلب من {from} إلى {to}؟ يُسجَّل النقل في كل طلب ويوصلها إشعار.', tr_done: 'نُقل {n} طلب إلى {to}',
+  ERR_SAME_USER: 'اختر حساباً آخر', ERR_TRANSFER_ROLE: 'الحساب المستلم لازم يكون من نفس النوع (ممرضة لممرضة)' });
+Object.assign(I18N.en, { tr_btn: 'Transfer requests', tr_btn_h: 'Move open requests to another account (e.g. a nurse who left)', tr_title: 'Transfer open requests', tr_to: 'Transfer to',
+  tr_pick: 'Pick who completes them', tr_all: 'All open requests ({n})', tr_go: 'Transfer', tr_none: 'No open requests on this account ✓',
+  tr_hint: 'Open = awaiting doctor approval, returned, in preparation, or awaiting receipt. Received requests stay under her name in the history.',
+  tr_confirm: 'Move {n} request(s) from {from} to {to}? Logged on each request and she gets notified.', tr_done: '{n} request(s) moved to {to}',
+  ERR_SAME_USER: 'Pick another account', ERR_TRANSFER_ROLE: 'The target must be the same kind of account (nurse to nurse)' });
 Object.assign(I18N.ar, { usr_spec: 'التخصص', usr_all_specs: 'كل التخصصات', usr_all_roles: 'كل الأدوار ({n})', usr_xlsx: 'تصدير Excel', usr_doctors: 'الأطباء المرتبطون' });
 Object.assign(I18N.en, { usr_spec: 'Specialty', usr_all_specs: 'All specialties', usr_all_roles: 'All roles ({n})', usr_xlsx: 'Export Excel', usr_doctors: 'Linked doctors' });
 Object.assign(I18N.ar, { cmp_dept_dental: 'بلاغات الأسنان', cmp_dept_derma: 'بلاغات الجلدية', cmp_dept_other: 'بلاغات أخرى' });

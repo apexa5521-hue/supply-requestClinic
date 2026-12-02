@@ -800,6 +800,8 @@ const API_ = {
   previewDoctorLink:         { screens: [], perm: 'users', fn: previewDoctorLink_ },
   createUser:                { screens: [], perm: 'users', fn: createUser_ },
   updateUser:                { screens: [], perm: 'users', fn: updateUser_ },
+  getOpenRequestsOf:         { screens: [], perm: 'users', fn: getOpenRequestsOf_ },
+  transferRequests:          { screens: [], perm: 'users', fn: transferRequests_ },
   deleteUser:                { screens: [], perm: 'users', fn: deleteUser_ },
   getRoles:                  { screens: [], perm: 'users', fn: function () { return getRoles_(); } },
   getMonitor:                { screens: [], perm: 'monitor', fn: getMonitor_ },
@@ -8019,6 +8021,51 @@ function createUser_(user, u) {
 
 function countAdmins_(except) {
   return getUsers_().filter(function (u) { return u.screen === 'admin' && u.name !== except; }).length;
+}
+
+/**
+ * نقل الطلبات المعلقة من حساب (ممرضة استقالت) إلى حساب آخر يكمّلها:
+ * المعلّق = بانتظار اعتماد الطبيب، مرفوض راجع لها، قيد التجهيز/المندوب، أو أُرسل وبانتظار الاستلام.
+ * المستلَم والملغي يبقى باسمها كما هو (سجل).
+ */
+const TRANSFERABLE_ST_ = [ST.NEW, ST.REVIEW, ST.APPROVED, ST.REJECTED, ST.PREP, ST.VENDOR_WAIT, ST.VENDOR_RECV, ST.SENT];
+function getOpenRequestsOf_(user, name) {
+  name = str_(name);
+  if (!name) throw new Error('ERR_REQUIRED');
+  return requestRows_().filter(function (r) { return str_(r.Nurse) === name && TRANSFERABLE_ST_.indexOf(str_(r.Status) || ST.NEW) !== -1; })
+    .map(function (r) { const q = mapRequest_(r); return { id: q.id, date: q.date, status: q.status, clinic: q.clinic, branch: q.branch, doctor: q.doctor, type: q.type }; })
+    .sort(function (a, b) { return toMs_(b.date) - toMs_(a.date); });
+}
+function transferRequests_(user, payload) {
+  payload = payload || {};
+  const from = str_(payload.from), to = str_(payload.to), ids = (Array.isArray(payload.ids) ? payload.ids : []).map(str_).filter(String);
+  if (!from || !to || !ids.length) throw new Error('ERR_REQUIRED');
+  if (from === to) throw new Error('ERR_SAME_USER');
+  const src = read_('Users').rows.filter(function (r) { return str_(r.Name) === from; })[0];
+  const dst = read_('Users').rows.filter(function (r) { return str_(r.Name) === to; })[0];
+  if (!dst) throw new Error('ERR_NOT_FOUND');
+  // نفس نوع الحساب: طلبات الممرضة لممرضة، وطلبات المعمل لمسؤول معمل
+  const scr = function (r) { return r ? roleScreen_(r.Role) : ''; };
+  if (src && scr(src) !== scr(dst)) throw new Error('ERR_TRANSFER_ROLE');
+  const moved = withLock_(function () {
+    const t = read_('Requests'), ups = [];
+    t.rows.forEach(function (r) {
+      if (ids.indexOf(str_(r.RequestID)) === -1) return;
+      if (str_(r.Nurse) !== from || TRANSFERABLE_ST_.indexOf(str_(r.Status) || ST.NEW) === -1) throw new Error('ERR_BAD_TRANSITION:' + str_(r.RequestID));
+      ups.push({ row: r, obj: { Nurse: to } });
+    });
+    if (ups.length !== ids.length) throw new Error('ERR_NOT_FOUND');
+    setMany_(t, ups);
+    const now = new Date();
+    ups.forEach(function (u) {
+      const id = str_(u.row.RequestID);
+      append_('Comments', { Timestamp: now, RequestID: id, Author: user.name, Role: user.role, Message: '🔁 نُقل الطلب من ' + from + ' إلى ' + to + ' لإكماله' });
+      logAction_(id, 'نقل الطلب من ' + from + ' إلى ' + to, user.name);
+    });
+    return ups.map(function (u) { return str_(u.row.RequestID); });
+  });
+  try { nk_('transfer'); notifyUser_(to, 'نُقلت لك طلبات لإكمالها (' + moved.length + ')', 'نُقلت إليك من ' + from + ' الطلبات: ' + moved.join('، ') + '\nتابعها من «طلباتي»: الاستلام أو المتابعة حتى تُقفل.'); } catch (e) { /* الإشعار اختياري */ }
+  return { moved: moved, left: getOpenRequestsOf_(user, from) };
 }
 
 function updateUser_(user, name, u) {
