@@ -19,6 +19,13 @@ function boot(extraSeed, gasOpts) {
   });
   seedFixtures(gas);
   if (extraSeed) extraSeed(gas);
+  // اختبارات الحسبة القديمة مبنية على «الكل»؛ القاعدة الافتراضية الجديدة (الماتيريال) لها اختبارها الخاص (realChargeDefault)
+  const dt = gas.ss.getSheetByName('Doctors');
+  if (dt && dt._data.length && !(gasOpts && gasOpts.realChargeDefault)) {
+    const h = dt._data[0]; let i = h.indexOf('ChargeTypes');
+    if (i === -1) { h.push('ChargeTypes'); i = h.length - 1; dt._data.slice(1).forEach(r => { while (r.length < h.length) r.push(''); }); }
+    dt._data.slice(1).forEach(r => { if (!r[i]) r[i] = 'الكل'; });
+  }
   const ctx = vm.createContext(Object.assign({ Buffer }, gas.globals));
   vm.runInContext(CODE, ctx, { filename: 'Code.gs' });
   // JSON round-trip = نفس تسلسل google.script.run، ويوحّد المصفوفات بين سياقات vm
@@ -2491,6 +2498,29 @@ test('doctor billing: fixed (clinic) doctors carry their whole clinic, box docto
   assert.deepEqual([rk.summary.total, rk.rows.length, rk.basis], [b['د. خالد'].value, 2, 'clinic'], 'doctor report matches the billing table');
   assert.ok(rk.rows.some(r => r.orderedBy === 'د. فهد'), 'shows who ordered a request billed to him');
   assert.equal(api(mona, 'getDoctorReport', { doctor: 'د. فهد' }).rows.length, 0, 'not billed twice');
+});
+
+test('finance doctor billing: the default rule is material only; per doctor material vs consumables for the period (net received), charged follows the settings', () => {
+  const { api, login, gas, ctx } = boot(g => {
+    g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price', 'ItemType'], [['PROPHY PASTE', '', '', 60, 'مستهلك'], ['COMPOSITE A2', '', '', 100, 'ماتيريال']]);
+  }, { realChargeDefault: true });
+  const n = login('سارة', '1111'), f = login('نواف', '7777');
+  const mk = (doctor, items) => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor, type: 'شهري', items }).id;
+  mk('د. نورة', [{ name: 'COMPOSITE A2', qty: 2 }, { name: 'PROPHY PASTE', qty: 5 }]);
+  mk('د. خالد', [{ name: 'COMPOSITE A2', qty: 1 }, { name: 'PROPHY PASTE', qty: 1 }]);
+  receiveAll(gas, ctx);
+  let fin = api(f, 'getFinance', {});
+  const row = n2 => fin.docTypes.find(d => d.name === n2);
+  assert.deepEqual([row('د. نورة').charge, row('د. نورة').material.qty, row('د. نورة').material.value, row('د. نورة').consumable.qty, row('د. نورة').consumable.value, row('د. نورة').charged],
+    ['material', 2, 200, 5, 300, 200], 'no setting = material only; consumables shown but not charged');
+  assert.equal(api(f, 'getDoctorReport', { doctor: 'د. نورة' }).summary.total, 200, 'the doctor report uses the same rule');
+  api(f, 'setDoctorCharge', 'د. خالد', 'all');
+  fin = api(f, 'getFinance', {});
+  assert.deepEqual([row('د. خالد').charge, row('د. خالد').charged], ['all', 160], 'set to all: both are charged');
+  api(f, 'setDoctorCharge', 'د. خالد', 'consumable');
+  fin = api(f, 'getFinance', {});
+  assert.deepEqual([row('د. خالد').charge, row('د. خالد').charged], ['consumable', 60]);
+  assert.equal(fin.billing.find(b => b.name === 'د. نورة').value, 200, 'billing table agrees');
 });
 
 test('doctor report: charged on net received (not approval), returns deducted once procurement receives them, material share of the box, pending not charged', () => {

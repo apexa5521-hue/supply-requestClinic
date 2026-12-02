@@ -2761,11 +2761,14 @@ function doctorMatchesClinic_(d, clinic) {
 }
 
 /* ما يُحسب على الطبيب من طلباته (تحدده المالية): all = المستهلك والماتيريال · consumable · material */
-const CHARGE_ = { all: '', consumable: 'مستهلك', material: 'ماتيريال' };
-function chargeOf_(v) { v = str_(v); return /^مستهلك$|consum/i.test(v) ? 'consumable' : /ماتيريال|material/i.test(v) ? 'material' : 'all'; }
+// القاعدة: الطبيب عليه الماتيريال فقط — إلا إذا حددت المالية غير ذلك (الكل / المستهلك فقط)
+const CHARGE_ = { all: 'الكل', consumable: 'مستهلك', material: 'ماتيريال' };
+const CHARGE_DEFAULT_ = 'material';
+function chargeOf_(v) { v = str_(v); return /^الكل$|^all$|both/i.test(v) ? 'all' : /^مستهلك$|consum/i.test(v) ? 'consumable' : /ماتيريال|material/i.test(v) ? 'material' : CHARGE_DEFAULT_; }
 /** هل نوع الصنف (مستهلك/ماتيريال) يُحسب على طبيب بهذه الحسبة */
 function charged_(charge, itemType) {
-  if (!charge || charge === 'all') return true;
+  if (!charge) charge = CHARGE_DEFAULT_; // طبيب بلا سجل: نفس القاعدة (الماتيريال)
+  if (charge === 'all') return true;
   return (str_(itemType) || ITEM_TYPES_[0]) === CHARGE_[charge];
 }
 /** أطباء العيادة: من عيادته مكتوبة في عمود Clinic بسجله */
@@ -3881,7 +3884,7 @@ function getFinance_(user, opts) {
     summary: { requests: rep.summary.requests - rep.summary.rejected - rep.summary.cancelled, requested: round2_(requested), approved: round2_(approved), pendingDoctor: round2_(pendingDoc),
       dispatched: round2_(dispatched), received: round2_(Math.max(0, received - returned)), receivedGross: round2_(received), returned: round2_(returned), reviewSaving: round2_(Math.max(0, reqCleared - docCleared)), cutAfterApproval: round2_(cutAfter),
       avgValue: rep.summary.avgValue, value: rep.summary.value, emergency: rep.summary.emergency },
-    byType: byType, byTypeReceived: byTypeRcv, branches: rep.branches, clinics: rep.clinics, doctors: rep.doctors, billing: rep.billing, docBranches: rep.docBranches, topItems: rep.topItems,
+    byType: byType, byTypeReceived: byTypeRcv, branches: rep.branches, clinics: rep.clinics, doctors: rep.doctors, billing: rep.billing, docBranches: rep.docBranches, docTypes: rep.docTypes, topItems: rep.topItems,
     badPrices: rep.badPrices, trend: trend
   };
 }
@@ -7467,7 +7470,7 @@ function getDoctorReport_(user, opts) {
   const pending = []; // معتمد لم يُستلم بعد: لا يُحسب الآن، يُحسب عند استلامه
   let pendingValue = 0;
   const docRec = allDoctors_().filter(function (d) { return d.name === docNames[0]; })[0];
-  const charge = docRec ? docRec.charge : 'all';
+  const charge = docRec ? docRec.charge : CHARGE_DEFAULT_;
   const rows = reqs.map(function (r) {
     const items = (byReq[r.id] || []).map(function (it) {
       const name = str_(it.ItemName);
@@ -7569,7 +7572,9 @@ function getStatsReport_(user, opts) {
   const branch = str_(opts.branch);
   const cat = {}, badPrices = [];
   const ctype = {};
+  const isAsset = {};
   getCatalog_(true).forEach(function (c) {
+    if (c.asset) isAsset[c.name.toLowerCase()] = true;
     ctype[c.name.toLowerCase()] = c.type || ITEM_TYPES_[0];
     cat[c.name.toLowerCase()] = c.asset ? 0 : (Number(c.price) || 0); // العهدة لا تُحسب على الطبيب/العيادة كمستهلك
     if (c.priceIssue) badPrices.push({ item: c.name, issue: c.priceIssue });
@@ -7591,6 +7596,7 @@ function getStatsReport_(user, opts) {
   const bill = billingIndex_(), byBill = {};
   const docLines = {}; // الأصناف المكوّنة لقيمة كل طبيب
   const byDocBranch = {}; // صرف كل طبيب في كل فرع (مستهلك / ماتيريال) — ما يُحسب عليه فقط
+  const byDocType = {}; // لكل طبيب (من يُفوتر عليه): الماتيريال / المستهلك / الأدوات — الكمية الصافية المستلمة وقيمتها، يُحسب أو لا
   let partial = 0;
   const docCharge = {};
   allDoctors_().forEach(function (d) { docCharge[d.name] = d.charge; });
@@ -7603,6 +7609,11 @@ function getStatsReport_(user, opts) {
         const q = receivedQty_(it), n = str_(it.ItemName), k = n.toLowerCase(), v = round2_(q * unitPrice_(it, cat[k] || 0));
         value += v; qty += q;
         if (!who || charged_(docCharge[who], ctype[k])) { billValue += v; billQty += q; } // حسبة الطبيب: ما لا يُحسب عليه لا يدخل حسابه
+        if (who && q && !isAsset[k]) {
+          const dt = byDocType[who] || (byDocType[who] = { name: who, requests: {}, material: { qty: 0, value: 0, lines: 0 }, consumable: { qty: 0, value: 0, lines: 0 }, tools: { qty: 0, value: 0, lines: 0 } });
+          const tk2 = ctype[k] === ITEM_TYPES_[1] ? 'material' : ctype[k] === ITEM_TYPES_[2] || ctype[k] === ITEM_TYPES_[3] ? 'tools' : 'consumable';
+          dt[tk2].qty += q; dt[tk2].value = round2_(dt[tk2].value + v); dt[tk2].lines++; dt.requests[r.id] = true;
+        }
         if (who && v && charged_(docCharge[who], ctype[k])) {
           const db = byDocBranch[who] || (byDocBranch[who] = {});
           const cell = db[r.branch || '—'] || (db[r.branch || '—'] = { consumable: 0, material: 0, tools: 0 });
@@ -7625,7 +7636,7 @@ function getStatsReport_(user, opts) {
     if (!isOff_(r.status)) {
       const bk = who || '';
       const e = byBill[bk] || (byBill[bk] = { name: who, basis: who && bill.doctors[who] ? bill.doctors[who].basis : '', clinic: who && bill.doctors[who] ? bill.doctors[who].clinic : '',
-        charge: who ? docCharge[who] || 'all' : '', requests: 0, value: 0, qty: 0 });
+        charge: who ? docCharge[who] || CHARGE_DEFAULT_ : '', requests: 0, value: 0, qty: 0 });
       e.requests++; e.value = round2_(e.value + round2_(billValue)); e.qty += billQty;
     }
     statuses[r.status] = (statuses[r.status] || 0) + 1;
@@ -7669,6 +7680,14 @@ function getStatsReport_(user, opts) {
     doctors: list(byDoc).map(function (d) { d.top = topLines(d.name, d.value); return d; }), branches: list(byBranch), clinics: list(byClinic), statuses: statuses, badPrices: badPrices,
     billing: Object.keys(byBill).map(function (k) { return byBill[k]; }).sort(function (a, b) { return (a.name ? 0 : 1) - (b.name ? 0 : 1) || b.value - a.value; }),
     docBranches: NO_PRICES_ ? { branches: [], rows: [] } : docBranches_(byDocBranch, docCharge), // مبالغ فقط: لا تظهر لمن لا يرى الأسعار
+    // حسبة الأطباء للفترة: كم ماتيريال وكم مستهلك على كل طبيب (المستلم الصافي) وما يُحسب عليه حسب الإعدادات (الافتراضي: الماتيريال)
+    docTypes: Object.keys(byDocType).map(function (n) {
+      const d = byDocType[n], ch = docCharge[n] || CHARGE_DEFAULT_;
+      const charged = round2_((charged_(ch, ITEM_TYPES_[1]) ? d.material.value : 0) + (charged_(ch, ITEM_TYPES_[0]) ? d.consumable.value : 0) + (charged_(ch, ITEM_TYPES_[2]) ? d.tools.value : 0));
+      const o = { name: n, charge: ch, requests: Object.keys(d.requests).length, material: d.material, consumable: d.consumable, tools: d.tools, charged: charged };
+      if (NO_PRICES_) { ['material', 'consumable', 'tools'].forEach(function (k) { o[k] = { qty: d[k].qty, lines: d[k].lines }; }); delete o.charged; }
+      return o;
+    }).sort(function (a, b) { return (b.charged || 0) - (a.charged || 0) || b.material.qty - a.material.qty; }),
     topItems: Object.keys(items).map(function (k) { return items[k]; }).sort(function (a, b) { return (NO_PRICES_ ? 0 : b.value - a.value) || b.qty - a.qty; }).slice(0, 12)
   };
 }
@@ -7679,7 +7698,7 @@ function docBranches_(m, docCharge) {
   Object.keys(m).forEach(function (d) { Object.keys(m[d]).forEach(function (b) { if (branches.indexOf(b) === -1) branches.push(b); }); });
   branches.sort();
   const rows = Object.keys(m).map(function (d) {
-    const row = { name: d, charge: docCharge[d] || 'all', cells: {}, consumable: 0, material: 0, tools: 0, total: 0 };
+    const row = { name: d, charge: docCharge[d] || CHARGE_DEFAULT_, cells: {}, consumable: 0, material: 0, tools: 0, total: 0 };
     branches.forEach(function (b) {
       const c = m[d][b];
       if (!c) return;
@@ -9607,7 +9626,7 @@ function setDoctorCharge_(user, doctor, charge) {
     const was = chargeOf_(row.ChargeTypes);
     if (was === charge) return;
     setCells_(t, row, { ChargeTypes: CHARGE_[charge] });
-    logAction_('', 'حسبة الطبيب ' + doctor + ': ' + (CHARGE_[was] || 'الكل') + ' ← ' + (CHARGE_[charge] || 'الكل'), user.name);
+    logAction_('', 'حسبة الطبيب ' + doctor + ': ' + CHARGE_[was] + ' ← ' + CHARGE_[charge], user.name);
   });
   resetMemo_();
   return getDoctorCharges_(user).filter(function (d) { return d.name === doctor; })[0];

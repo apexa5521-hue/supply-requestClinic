@@ -4365,7 +4365,7 @@ function reportHtml(d, range) {
     '<div class="rep-meta"><h2>' + esc(t('rep_title')) + '</h2>' +
       '<div><b>' + esc(t('rep_doctor')) + ':</b> ' + esc(d.doctor) + '</div>' +
       '<div><b>' + esc(t('rep_period')) + ':</b> ' + esc(periodLabel(range)) + '</div>' +
-      (d.charge && d.charge !== 'all' ? '<div><b>' + esc(t('ch_label')) + ':</b> ' + esc(t('ch_' + d.charge)) + '</div>' : '') +
+      (d.charge ? '<div><b>' + esc(t('ch_label')) + ':</b> ' + esc(t('ch_' + d.charge)) + '</div>' : '') +
       '<div class="muted">' + esc(t('rep_generated')) + ' ' + esc(fmtDateTime(d.generatedAt)) + '</div></div></div>';
   const custody = d.custody || [];
   if (!d.rows.length && !custody.length) return '<div class="rep">' + head + emptyState('inbox', t('rep_empty')) + '</div>';
@@ -7014,13 +7014,73 @@ function fnHtml(d, range) {
       '<section class="card"><div class="card-head"><h3>' + icon('pin') + esc(t('rp_by_branch')) + '</h3></div><div class="card-body">' + rpTable(d.branches, areaCols('branch')) + '</div></section>' +
       '<section class="card"><div class="card-head"><h3>' + icon('building') + esc(t('rp_by_clinic')) + '</h3></div><div class="card-body">' + rpTable(d.clinics, areaCols('clinic')) + '</div></section>' +
     '</div>' +
-    billingHtml(d.billing) + docBranchHtml(d.docBranches) +
+    docTypesHtml(d.docTypes, range) + billingHtml(d.billing) + docBranchHtml(d.docBranches) +
     '<div class="grid-2">' +
       '<section class="card"><div class="card-head"><div><h3>' + icon('steth') + esc(t('rp_by_doctor')) + '</h3><div class="hint">' + esc(t('fn_doc_all_hint')) + '</div></div></div><div class="card-body">' + rpTable(d.doctors.slice(0, 15), areaCols('rep_doctor')) + '</div></section>' +
       '<section class="card"><div class="card-head"><h3>' + icon('package') + esc(t('rep_top')) + '</h3></div><div class="card-body">' +
         rpTable(d.topItems, [{ h: t('items'), v: r => '<b>' + esc(r.item) + '</b>' }, { h: t('rep_qty'), num: 1, v: r => fmtNum(r.qty, 0) }, { h: t('rp_value'), num: 1, v: r => '<b>' + fmtNum(r.value, 2) + '</b>' }]) + '</div></section>' +
     '</div>';
 }
+/* حسبة الأطباء للفترة: كم ماتيريال وكم مستهلك على كل طبيب — الضغط على الكمية يعرض الأصناف وأرقام طلباتها، وعلى المبلغ يعرض القيم بالضبط حسب المستلم */
+const DT_TYPES = { material: ['ماتيريال'], consumable: ['مستهلك'], tools: ['أدوات', 'جهاز'] };
+function docTypesHtml(list, range) {
+  if (!list || !list.length) return '';
+  const np = noPrices(), q = (FN.dtQ || '').toLowerCase();
+  const rows = list.filter(r => !q || r.name.toLowerCase().indexOf(q) !== -1);
+  const hasTools = list.some(r => r.tools && r.tools.qty);
+  const cell = (r, k) => { const c = r[k] || {}; if (!c.qty) return '<td class="num muted">—</td>' + (np ? '' : '<td class="num muted">—</td>');
+    const off = !chargedClient(r.charge, k);
+    return '<td class="num"><button type="button" class="link-btn" data-act="dtDrill" data-doc="' + esc(r.name) + '" data-k="' + k + '" data-m="qty" title="' + esc(t('dt_qty_h')) + '">' + fmtNum(c.qty, 0) + '</button></td>' +
+      (np ? '' : '<td class="num' + (off ? ' dt-off' : '') + '"><button type="button" class="link-btn" data-act="dtDrill" data-doc="' + esc(r.name) + '" data-k="' + k + '" data-m="val" title="' + esc(t('dt_val_h')) + '">' + fmtNum(c.value, 2) + '</button>' + (off ? '<div class="hint">' + esc(t('ch_not_charged')) + '</div>' : '') + '</td>'); };
+  const head2 = k => '<th class="num">' + esc(t('dt_units')) + '</th>' + (np ? '' : '<th class="num">' + esc(t('dt_amount')) + '</th>');
+  return '<section class="card" id="fnDocTypes"><div class="card-head"><div><h2>' + icon('steth') + esc(t('dt_title', { p: periodLabel(range) })) + '</h2><div class="hint">' + esc(t('dt_sub')) + '</div></div>' +
+    '<div class="row-wrap"><div class="input-icon" style="width:220px">' + icon('search') + '<input class="input" data-input="fnDtQ" value="' + esc(FN.dtQ || '') + '" placeholder="' + esc(t('db_search')) + '"></div></div></div>' +
+    '<div class="card-body"><div class="table-wrap"><table class="table dt-table"><thead><tr><th rowspan="2">' + esc(t('rep_doctor')) + '</th><th rowspan="2">' + esc(t('ch_label')) + '</th>' +
+      '<th colspan="' + (np ? 1 : 2) + '" class="dt-mat">' + esc(t('dt_material')) + '</th><th colspan="' + (np ? 1 : 2) + '">' + esc(t('dt_consumable')) + '</th>' + (hasTools ? '<th colspan="' + (np ? 1 : 2) + '">' + esc(t('dt_tools')) + '</th>' : '') +
+      (np ? '' : '<th rowspan="2" class="num">' + esc(t('dt_charged')) + '</th>') + '<th rowspan="2"></th></tr><tr>' + head2() + head2() + (hasTools ? head2() : '') + '</tr></thead><tbody>' +
+    rows.map(r => '<tr><td><b>' + esc(r.name) + '</b><div class="hint">' + esc(t('dt_reqs', { n: r.requests })) + '</div></td><td><span class="tag">' + esc(t('ch_' + r.charge)) + '</span></td>' +
+      cell(r, 'material') + cell(r, 'consumable') + (hasTools ? cell(r, 'tools') : '') + (np ? '' : '<td class="num"><b>' + fmtNum(r.charged || 0, 2) + '</b></td>') +
+      '<td class="num"><button class="btn btn-ghost btn-sm" data-act="dtXlsx" data-doc="' + esc(r.name) + '" title="' + esc(t('rep_csv')) + '">' + icon('file', 'i-sm') + '</button></td></tr>').join('') +
+    '</tbody>' + (np ? '' : '<tfoot><tr><td colspan="2"><b>' + esc(t('rep_total')) + '</b></td>' + ['material', 'consumable'].concat(hasTools ? ['tools'] : []).map(k => '<td class="num">' + fmtNum(rows.reduce((a, r) => a + ((r[k] || {}).qty || 0), 0), 0) + '</td><td class="num">' + fmtNum(rows.reduce((a, r) => a + ((r[k] || {}).value || 0), 0), 2) + '</td>').join('') +
+      '<td class="num"><b>' + fmtNum(rows.reduce((a, r) => a + (r.charged || 0), 0), 2) + '</b></td><td></td></tr></tfoot>') + '</table></div></div></section>';
+}
+const chargedClient = (charge, k) => charge === 'all' || (charge || 'material') === k;
+ACT.fnDtQ = debounce(el => { FN.dtQ = el.value.trim(); const sec = $('#fnDocTypes'); if (sec && FN.data) { sec.outerHTML = docTypesHtml(FN.data.docTypes, FN.range); const i = $('#fnDocTypes [data-input="fnDtQ"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } } }, 200);
+function dtReport(doc) {
+  FN.docRep = FN.docRep || {};
+  const k = doc + '|' + JSON.stringify(FN.range || {});
+  return FN.docRep[k] ? Promise.resolve(FN.docRep[k]) : call('getDoctorReport', Object.assign({ doctor: doc }, FN.range || {})).then(d => (FN.docRep[k] = d));
+}
+ACT.dtXlsx = el => dtReport(el.dataset.doc).then(d => exportReportCsv(d, FN.range || {})).catch(e => toast(errMsg(e), 'error'));
+ACT.dtDrill = el => {
+  const doc = el.dataset.doc, k = el.dataset.k, mode = el.dataset.m, types = DT_TYPES[k], np = noPrices();
+  const m = openModal({ title: esc(t('dt_' + k)) + ' · ' + esc(doc), sub: esc(periodLabel(FN.range || {})), icon: k === 'material' ? 'layers' : 'package', size: 'lg', body: skeletonList(3),
+    foot: '<button class="btn btn-sm" data-act="dtXlsx" data-doc="' + esc(doc) + '">' + icon('file', 'i-sm') + esc(t('rep_csv')) + '</button><span class="spacer"></span><button class="btn" data-close>' + esc(t('close')) + '</button>' });
+  dtReport(doc).then(d => {
+    const lines = [];
+    d.rows.forEach(r => r.items.forEach(it => { if (!it.company && types.indexOf(it.type) !== -1 && it.qty) lines.push(Object.assign({ req: r.id, date: r.date, clinic: r.clinic, by: r.orderedBy }, it)); }));
+    const body = $('.modal-body', m.el); if (!body) return;
+    if (!lines.length) { body.innerHTML = emptyState('inbox', t('rep_empty')); return; }
+    if (mode === 'qty') {
+      // كل صنف: الكمية الصافية وأرقام الطلبات اللي فيها (اضغط الرقم لفتح الطلب)
+      const by = {};
+      lines.forEach(l => { const b = by[l.item] || (by[l.item] = { item: l.item, qty: 0, reqs: [] }); b.qty += l.qty; b.reqs.push({ id: l.req, q: l.qty }); });
+      const list = Object.values(by).sort((a, b) => b.qty - a.qty);
+      body.innerHTML = '<div class="hint">' + esc(t('dt_qty_note', { n: list.length, u: fmtNum(lines.reduce((a, l) => a + l.qty, 0), 0) })) + '</div><div class="table-wrap"><table class="table"><thead><tr><th>' + esc(t('items')) + '</th><th class="num">' + esc(t('dx_net')) + '</th><th>' + esc(t('dx_requests_ids')) + '</th></tr></thead><tbody>' +
+        list.map(b => '<tr><td><b>' + esc(b.item) + '</b></td><td class="num"><b>' + fmtNum(b.qty, 0) + '</b></td><td>' + b.reqs.map(x => '<button type="button" class="link-btn mono" data-act="detail" data-id="' + esc(x.id) + '">' + esc(x.id) + '</button> <span class="muted">×' + x.q + '</span>').join(' · ') + '</td></tr>').join('') + '</tbody></table></div>';
+      return;
+    }
+    // المبالغ بالضبط: كل سطر = الصافي المستلم × سعر الاستلام المثبّت
+    const sum = lines.reduce((a, l) => a + (l.value || 0), 0), chg = lines.reduce((a, l) => a + (l.total || 0), 0);
+    body.innerHTML = '<div class="hint">' + esc(t('dt_val_note')) + '</div><div class="table-wrap"><table class="table"><thead><tr><th>#</th><th>' + esc(t('date')) + '</th><th>' + esc(t('items')) + '</th><th class="num">' + esc(t('dx_received')) + '</th><th class="num">' + esc(t('dx_returned')) + '</th><th class="num">' + esc(t('dx_net')) + '</th>' +
+      (np ? '' : '<th class="num">' + esc(t('rep_price')) + '</th><th class="num">' + esc(t('dx_value')) + '</th>') + '</tr></thead><tbody>' +
+      lines.sort((a, b) => (toDate(a.date) || 0) - (toDate(b.date) || 0)).map(l => '<tr><td><button type="button" class="link-btn mono" data-act="detail" data-id="' + esc(l.req) + '">' + esc(l.req) + '</button>' + (l.by && l.by !== doc ? '<div class="hint">' + esc(t('dx_ordered_by')) + ': ' + esc(l.by) + '</div>' : '') + '</td><td>' + esc(fmtDate(l.date)) + '</td><td>' + esc(l.item) + '</td>' +
+        '<td class="num">' + fmtNum(l.receivedQty, 0) + '</td><td class="num">' + (l.returnedQty ? fmtNum(l.returnedQty, 0) : '—') + '</td><td class="num"><b>' + fmtNum(l.qty, 0) + '</b></td>' +
+        (np ? '' : '<td class="num">' + (l.priceHidden ? '—' : fmtNum(l.unitPrice || 0, 2)) + '</td><td class="num"><b>' + (l.priceHidden ? '—' : fmtNum(l.value || 0, 2)) + '</b></td>') + '</tr>').join('') + '</tbody>' +
+      (np ? '' : '<tfoot><tr><td colspan="7"><b>' + esc(t('rep_total')) + '</b></td><td class="num"><b>' + fmtNum(sum, 2) + '</b></td></tr>' +
+        '<tr><td colspan="7">' + esc(t('dt_charged')) + ' (' + esc(t('ch_' + d.charge)) + ')</td><td class="num"><b>' + fmtNum(chg, 2) + '</b></td></tr></tfoot>') + '</table></div>';
+  }).catch(e => { const b = $('.modal-body', m.el); if (b) b.innerHTML = emptyState('alert', errMsg(e)); });
+};
 /* صرف كل طبيب في كل فرع منفصلاً + إجماليه في الفروع (للمالية) */
 function docBranchHtml(db) {
   if (!db || !db.rows || !db.rows.length || noPrices()) return '';
@@ -11673,6 +11733,12 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { dt_title: 'حسبة الأطباء — {p}', dt_sub: 'كم ماتيريال وكم مستهلك على كل طبيب من المستلم الصافي. اضغط الكمية لترى الأصناف وأرقام طلباتها، والمبلغ لترى القيم بالضبط. القاعدة: على الطبيب الماتيريال فقط إلا إذا تغيّرت حسبته.',
+  dt_material: 'الماتيريال', dt_consumable: 'المستهلك', dt_tools: 'الأدوات والأجهزة', dt_units: 'الكمية', dt_amount: 'المبلغ', dt_charged: 'المحسوب عليه', dt_reqs: '{n} طلب',
+  dt_qty_h: 'اعرض الأصناف وأرقام الطلبات', dt_val_h: 'اعرض المبالغ بالضبط', dt_qty_note: '{n} صنف · {u} قطعة صافي مستلم — اضغط رقم الطلب لفتحه', dt_val_note: 'المبلغ = الصافي المستلم (بعد المرتجع اللي استلمه التموين) × سعر الاستلام' });
+Object.assign(I18N.en, { dt_title: 'Doctor billing — {p}', dt_sub: 'How much material and consumables each doctor got (net received). Tap a quantity for the items and their request numbers, an amount for the exact values. Rule: doctors pay for material only unless their charge is changed.',
+  dt_material: 'Material', dt_consumable: 'Consumables', dt_tools: 'Tools & devices', dt_units: 'Qty', dt_amount: 'Amount', dt_charged: 'Charged', dt_reqs: '{n} request(s)',
+  dt_qty_h: 'Show the items and request numbers', dt_val_h: 'Show the exact amounts', dt_qty_note: '{n} item(s) · {u} unit(s) net received — tap a request number to open it', dt_val_note: 'Amount = net received (after returns procurement received) × receipt price' });
 Object.assign(I18N.ar, { sl_btn: 'الملصق', sl_print_one: 'اطبع ملصق الطلب', sl_box: 'ملصقات الطلبات ({n})', sl_none: 'لا توجد طلبات جاهزة للتوصيل', sl_scan: 'السواق: امسح الملصق من صفحة «النقل» — يفتح الطلب مباشرة',
   sm_btn: 'كشف السواق', sm_title: 'كشف توصيل السواق', sm_driver: 'السواق', sm_count: '{n} طلب', sm_code: 'الرقم', sm_sign: 'توقيع المستلم', sm_with_labels: 'اطبع ملصقات طلباته بعده',
   sm_print: 'طباعة', sm_note: 'طابِق رقم كل كيس مع الكشف قبل الخروج، وفي الفرع امسح الملصق وصوّر مكان التسليم.',
