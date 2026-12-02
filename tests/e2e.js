@@ -1534,6 +1534,8 @@ function log(msg) { console.log('  ✔ ' + msg); }
   const adminNav = await page.evaluate(() => navItems().map(n => n.id));
   const wantAdmin = ['requests', 'overview', 'monitor', 'doctorslive', 'surveys', 'docprices', 'reports', 'finance', 'labkpi', 'assetsdash', 'boxes', 'complaints', 'notices', 'rules', 'users', 'catalog', 'freeitems', 'docadmin', 'settings', 'workflow'];
   expect(wantAdmin.every(v => adminNav.includes(v)), 'admin has every tab — missing: ' + wantAdmin.filter(v => !adminNav.includes(v)).join(','));
+  expect(await page.locator('.sidebar [data-view="finance"]').count() === 1, 'admin sees «المالية» as its own tab in the menu (not buried in reports)');
+  await shot(page, 'admin-nav-finance');
   const tabErrors = [];
   for (const v of adminNav) {
     await page.evaluate(() => document.querySelectorAll('.toast').forEach(t => t.remove()));
