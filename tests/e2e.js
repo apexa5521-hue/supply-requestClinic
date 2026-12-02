@@ -1255,8 +1255,21 @@ function log(msg) { console.log('  ✔ ' + msg); }
   const openSt = () => page.evaluate(id => document.querySelectorAll('#exp-' + id + ' details.it-st').forEach(d => { d.open = true; }), stId);
   await openSt();
   await page.selectOption('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]', 'بانتظار المندوب');
-  expect(await toastHas(page, 'حُدّثت حالة 1 صنف'), 'procurement sets a status for one item inside the request');
-  await page.waitForTimeout(300);
+  // بدون طلبية خارجية مكتملة: تنفتح نافذة تسجيلها مباشرة، وبعد الحفظ تتحدث الحالة
+  await page.waitForSelector('.modal #eqOk:not([disabled])');
+  { const eq = page.locator('.modal:has(#eqOk)');
+    const info = await eq.evaluate(m => ({ txt: (m.querySelector('.alert') || {}).textContent || '', picks: Array.from(m.querySelectorAll('.eq-pick')).map(c => c.value + ':' + c.checked) }));
+    expect(info.txt.includes('بانتظار المندوب') && info.picks.includes('DENTAL FLOSS:true') && info.picks.every(x => x.startsWith('DENTAL FLOSS') || x.endsWith(':false')),
+      '«Awaiting supplier» without an external order opens the order window with that item: ' + JSON.stringify(info)); }
+  await page.click('.modal #eqOk');
+  expect((await page.textContent('.modal #eqErr')).trim().length > 0, 'supplier, phone and date are required');
+  await page.fill('.modal #eqSup', 'مؤسسة الاختبار');
+  await page.fill('.modal #eqCon', '0501234567');
+  await page.fill('.modal #eqExp', new Date(Date.now() + 4 * 864e5).toISOString().slice(0, 10));
+  await shot(page, 'ext-order-quick');
+  await page.click('.modal #eqOk');
+  expect(await toastHas(page, 'سُجّلت الطلبية الخارجية'), 'order recorded and the item status updated automatically');
+  await page.waitForFunction(id => (document.querySelector('#exp-' + id + ' .item-st[data-item="DENTAL FLOSS"]') || {}).value === 'بانتظار المندوب', stId, { timeout: 15000 });
   expect(await page.inputValue('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]') === 'بانتظار المندوب' && await page.inputValue('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]') === '', 'each item keeps its own status');
   await openSt();
   await page.selectOption('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]', 'قيد التجهيز');
@@ -1521,6 +1534,8 @@ function log(msg) { console.log('  ✔ ' + msg); }
   const adminNav = await page.evaluate(() => navItems().map(n => n.id));
   const wantAdmin = ['requests', 'overview', 'monitor', 'doctorslive', 'surveys', 'docprices', 'reports', 'finance', 'labkpi', 'assetsdash', 'boxes', 'complaints', 'notices', 'rules', 'users', 'catalog', 'freeitems', 'docadmin', 'settings', 'workflow'];
   expect(wantAdmin.every(v => adminNav.includes(v)), 'admin has every tab — missing: ' + wantAdmin.filter(v => !adminNav.includes(v)).join(','));
+  expect(await page.locator('.sidebar [data-view="finance"]').count() === 1, 'admin sees «المالية» as its own tab in the menu (not buried in reports)');
+  await shot(page, 'admin-nav-finance');
   const tabErrors = [];
   for (const v of adminNav) {
     await page.evaluate(() => document.querySelectorAll('.toast').forEach(t => t.remove()));

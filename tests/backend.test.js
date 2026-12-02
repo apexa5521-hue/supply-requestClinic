@@ -1232,7 +1232,16 @@ test('item statuses inside a request + undo a wrong shipment / status step with 
   // حالة كل صنف
   let full = api(p, 'setItemsStatus', id, ['PROPHY PASTE', 'DENTAL FLOSS'], 'قيد التجهيز');
   assert.equal(full.request.status, 'قيد التجهيز', 'working on items starts the request prep');
-  full = api(p, 'setItemsStatus', id, ['DENTAL FLOSS'], 'بانتظار المندوب');
+  // «بانتظار المندوب» بدون طلبية خارجية مكتملة: مرفوض — ويرجع الأصناف الناقصة لتفتح نافذة الطلبية
+  throwsCode(() => api(p, 'setItemsStatus', id, ['DENTAL FLOSS'], 'بانتظار المندوب'), 'ERR_NEED_EXT_ORDER:req=' + id + ';items=DENTAL%20FLOSS');
+  const exp = new Date(Date.now() + 3 * 864e5 + 3 * 36e5).toISOString().slice(0, 10);
+  throwsCode(() => api(p, 'extOrderQuick', { requestId: id, items: [{ item: 'DENTAL FLOSS', qty: 3 }], supplier: 'مؤسسة النهدي', contact: '', expected: exp }), 'ERR_CONTACT_REQUIRED');
+  throwsCode(() => api(p, 'extOrderQuick', { requestId: id, items: [{ item: 'DENTAL FLOSS', qty: 3 }], supplier: 'مؤسسة النهدي', contact: '0500000000', expected: '' }), 'ERR_EXPECTED_DATE');
+  const q1 = api(p, 'extOrderQuick', { requestId: id, items: [{ item: 'DENTAL FLOSS', qty: 3 }], supplier: 'مؤسسة النهدي', contact: '0500000000', expected: exp });
+  const eo = q1.orders.orders.find(o => o.id === q1.orderId);
+  assert.deepEqual([eo.status, eo.contact, eo.expected, eo.items.map(i => i.item)], ['أُرسل للمندوب', '0500000000', exp, ['DENTAL FLOSS']], 'the full external order is recorded and sent');
+  full = api(p, 'getRequestItemsFull', id);
+  assert.equal(full.items.find(i => i.item === 'DENTAL FLOSS').itemStatus, 'بانتظار المندوب', 'status updated automatically once the order is recorded');
   full = api(p, 'setItemsStatus', id, ['DENTAL FLOSS'], 'استلم المندوب');
   assert.deepEqual(full.items.map(i => [i.item, i.itemStatus]), [['PROPHY PASTE', 'قيد التجهيز'], ['DENTAL FLOSS', 'استلم المندوب'], ['MICRO BRUSH FINE', '']]);
   throwsCode(() => api(p, 'setItemsStatus', id, ['DENTAL FLOSS'], 'قيد التجهيز'), 'ERR_REASON_REQUIRED');
