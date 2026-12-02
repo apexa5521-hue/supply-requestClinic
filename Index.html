@@ -310,6 +310,7 @@ button.as-unit:hover { border-color: var(--primary); background: var(--surface);
 .tag.transferred { --tone: var(--t-violet); color: var(--tone); background: color-mix(in srgb, var(--tone) 12%, transparent); border-color: color-mix(in srgb, var(--tone) 32%, transparent); font-weight: 800; }
 .tag.tag-mat { --tone: var(--t-indigo); color: var(--tone); border-color: color-mix(in srgb, var(--tone) 35%, transparent); font-weight: 700; }
 .rep-mat td { background: color-mix(in srgb, var(--t-indigo) 7%, transparent); }
+.dt-table th.dt-mat { color: var(--t-indigo); } .dt-table td.dt-off button { color: var(--muted); text-decoration: line-through; }
 .sh-list { display: grid; gap: 6px; margin-top: 8px; } .sh-row { border: 1px dashed var(--line); border-radius: 10px; padding: 6px 10px; } .sh-hist .hint { margin-top: 4px; }
 .rs-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .rs-line .btn { margin-inline-start: auto; }
 .bd-field { border: 1px dashed color-mix(in srgb, var(--t-amber) 45%, transparent); border-radius: 12px; padding: 10px 12px; background: color-mix(in srgb, var(--t-amber) 6%, transparent); }
@@ -565,6 +566,8 @@ button.kpi[aria-pressed="true"] { border-color: var(--tone); box-shadow: 0 0 0 3
 .jr-items .more { color: var(--muted); font-weight: 600; }
 .sla { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12.5px; font-weight: 700; color: var(--t-red); }
 .sla.risk { color: var(--t-orange); }
+.sla.stc { color: var(--t-blue); } .sla.stc.risk { color: var(--t-orange); } .sla.stc.over { color: var(--t-red); } .sla.stc.mine { padding: 4px 8px; border-radius: 10px; background: color-mix(in srgb, currentColor 8%, transparent); }
+.period-note { margin: 0; }
 .sla-bar { flex: 1; max-width: 260px; height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--t-red) 14%, var(--surface-3)); overflow: hidden; }
 .sla-bar > i { display: block; height: 100%; width: 0; border-radius: 99px; background: currentColor; transition: width .8s var(--ease-out); }
 .req.urgent:has(.sla) { border-color: color-mix(in srgb, var(--t-red) 45%, var(--border)); }

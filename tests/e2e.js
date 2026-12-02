@@ -1463,6 +1463,17 @@ function log(msg) { console.log('  ✔ ' + msg); }
   const fNav = await page.$$eval('.sidebar .nav-item', els => [].concat(...els.map(e => (e.dataset.members ? e.dataset.members.split(' ') : [e.dataset.view]))));
   expect(fNav[0] === 'finance' && !fNav.includes('users') && !fNav.includes('complaints'), 'finance lands on its own screen: ' + fNav.join(','));
   expect(await page.locator('#fnBody .rp-tile').count() === 11, 'finance shows 11 money figures (incl. awaiting doctor approval, cut after approval, net received and returns)');
+  if (await page.locator('#fnDocTypes [data-act="dtDrill"]').count()) {
+    await page.click('#fnDocTypes [data-act="dtDrill"][data-m="qty"] >> nth=0');
+    await page.waitForSelector('.modal .table [data-act="detail"]');
+    expect(/REQ-/.test(await page.textContent('.modal .table')), 'tapping a quantity lists the items with their request numbers');
+    await page.click('.modal [data-close] >> nth=-1');
+    await page.click('#fnDocTypes [data-act="dtDrill"][data-m="val"] >> nth=0');
+    await page.waitForSelector('.modal tfoot');
+    expect((await page.textContent('.modal')).includes('المحسوب عليه'), 'tapping an amount shows the exact values from what was received');
+    await shot(page, 'finance-doctor-drill');
+    await page.click('.modal [data-close] >> nth=-1');
+  } else expect(false, 'finance shows the doctor billing table (material / consumables)');
   await page.waitForSelector('#fnPrices tr:has-text("Itero Sleeve") .price-in');
   await page.fill('#fnPrices tr:has-text("Itero Sleeve") .price-in', '320');
   await page.click('#fnPrices tr:has-text("Itero Sleeve") [data-act="priceSave"]');
@@ -1475,6 +1486,9 @@ function log(msg) { console.log('  ✔ ' + msg); }
   expect(await page.evaluate(() => { const d = __gas.dump('Doctors'); const h = d[0]; return d.find(x => x[0] === 'د. نورة')[h.indexOf('ChargeTypes')]; }) === 'مستهلك', 'stored in the Doctors sheet');
   await page.selectOption('#fnCharges .ch-sel[data-doc="د. نورة"]', 'all');
   await shot(page, 'finance-doctor-charges');
+  // الحسبة الافتراضية صارت الماتيريال فقط: نحدّث الصفحة بعد جعل حسبة الطبيب «الكل» ليظهر صرفه حسب الفرع
+  await page.evaluate(async () => { for (const d of (FN.charges || [])) if (d.charge !== 'all') await call('setDoctorCharge', d.name, 'all'); });
+  await openView(page, 'finance');
   // صرف كل طبيب حسب الفرع + الإجمالي، مع تصدير
   await page.waitForSelector('#fnDocBranch .db-table');
   expect(await page.locator('#fnDocBranch thead .db-grp').count() >= 2, 'doctor spend has a column group per branch plus the total');
