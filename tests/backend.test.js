@@ -19,6 +19,13 @@ function boot(extraSeed, gasOpts) {
   });
   seedFixtures(gas);
   if (extraSeed) extraSeed(gas);
+  // اختبارات الحسبة القديمة مبنية على «الكل»؛ القاعدة الافتراضية الجديدة (الماتيريال) لها اختبارها الخاص (realChargeDefault)
+  const dt = gas.ss.getSheetByName('Doctors');
+  if (dt && dt._data.length && !(gasOpts && gasOpts.realChargeDefault)) {
+    const h = dt._data[0]; let i = h.indexOf('ChargeTypes');
+    if (i === -1) { h.push('ChargeTypes'); i = h.length - 1; dt._data.slice(1).forEach(r => { while (r.length < h.length) r.push(''); }); }
+    dt._data.slice(1).forEach(r => { if (!r[i]) r[i] = 'الكل'; });
+  }
   const ctx = vm.createContext(Object.assign({ Buffer }, gas.globals));
   vm.runInContext(CODE, ctx, { filename: 'Code.gs' });
   // JSON round-trip = نفس تسلسل google.script.run، ويوحّد المصفوفات بين سياقات vm
@@ -669,8 +676,10 @@ test('doctor report: priced items and totals for a month or a cumulative period'
   assert.equal(ra.total, 145);
   assert.equal(all.top[0].item, 'Itero Sleeve');
 
-  const jan = api(d, 'getDoctorReport', { from: '2025-01-01', to: '2025-01-31' });
-  assert.deepEqual(jan.rows.map(r => r.id), [b]);
+  // طلب شهري رُفع 15 يناير (داخل النافذة) = طلب فبراير: يظهر في فبراير لا يناير
+  assert.deepEqual(api(d, 'getDoctorReport', { from: '2025-01-01', to: '2025-01-31' }).rows.map(r => r.id), [], 'monthly request raised in the January window is not a January order');
+  const feb = api(d, 'getDoctorReport', { from: '2025-02-01', to: '2025-02-28' });
+  assert.deepEqual(feb.rows.map(r => r.id), [b], 'it is February\'s order');
   const upTo = api(d, 'getDoctorReport', { from: '', to: '2025-06-30' }); // تراكمي حتى تاريخ
   assert.deepEqual(upTo.rows.map(r => r.id), [b]);
   throwsCode(() => api(d, 'getDoctorReport', { from: '2025-02-01', to: '2025-01-01' }), 'ERR_BAD_RANGE');
@@ -2493,6 +2502,92 @@ test('doctor billing: fixed (clinic) doctors carry their whole clinic, box docto
   assert.equal(api(mona, 'getDoctorReport', { doctor: 'د. فهد' }).rows.length, 0, 'not billed twice');
 });
 
+test('order month: a monthly request raised in the window (15 Jan) is February’s; emergency counts in its own month; send-to-branch window and the stage countdown', () => {
+  const { api, login, gas, ctx } = boot();
+  const n = login('سارة', '1111'), f = login('نواف', '7777'), p = login('علي', '3333');
+  const mk = type => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type, items: [{ name: 'PROPHY PASTE', qty: type === 'طارئ' ? 1 : 2 }] }).id;
+  const m = mk('شهري'), e = mk('طارئ');
+  const t = gas.ss.getSheetByName('Requests'), H = t._data[0];
+  t._data.find(r => r[0] === m)[H.indexOf('SubmittedAt')] = new Date('2027-01-16T08:00:00Z');
+  t._data.find(r => r[0] === e)[H.indexOf('SubmittedAt')] = new Date('2027-01-16T08:00:00Z');
+  ctx.onEdit({ range: { getSheet: () => t } });
+  receiveAll(gas, ctx);
+  const ids = rg => api(f, 'getDoctorReport', Object.assign({ doctor: 'د. نورة' }, rg)).rows.map(r => r.id).sort();
+  assert.deepEqual(ids({ from: '2027-01-01', to: '2027-01-31' }), [e], 'January: only the emergency raised in January');
+  assert.deepEqual(ids({ from: '2027-02-01', to: '2027-02-28' }), [m], 'February: the monthly order raised in the January window');
+  const reqs = api(p, 'getRequests', {});
+  assert.deepEqual([reqs.find(r => r.id === m).orderMonth, reqs.find(r => r.id === e).orderMonth], ['2027-02', '2027-01']);
+  // التموين يرى تبويب المالية (ويصدّر) بسماح مؤقت من الأدمن فقط
+  throwsCode(() => api(p, 'getDoctorTypes', { from: '2027-02-01', to: '2027-02-28' }), 'ERR_FIN_EXPORT_OFF');
+  throwsCode(() => api(p, 'getFinance', {}), 'ERR_FORBIDDEN');
+  const adm = login('المدير', '1234');
+  let g = api(adm, 'setFinExportGrant', 'علي', true, '');
+  assert.deepEqual(g.find(x => x.name === 'علي').on, true);
+  assert.equal(api(p, 'getConfig').user.finExport, true, 'the account knows it may export');
+  assert.ok(api(p, 'getFinance', {}).summary, 'the grant opens the finance tab (view)');
+  assert.ok(api(p, 'getDoctorReport', { doctor: 'د. نورة' }).rows, 'and the doctor drill-down');
+  throwsCode(() => api(p, 'setDoctorCharge', 'د. نورة', 'all'), 'ERR_FORBIDDEN');
+  const dt = api(p, 'getDoctorTypes', { from: '2027-02-01', to: '2027-02-28' });
+  assert.ok(dt.doctors.some(d => d.name === 'د. نورة') && dt.byBranch.some(d => d.name === 'د. نورة' && d.branch === 'الرياض'), 'per doctor and per branch');
+  throwsCode(() => api(n, 'getDoctorTypes', {}), 'ERR_FORBIDDEN');
+  throwsCode(() => api(p, 'setFinExportGrant', 'علي', true, ''), 'ERR_FORBIDDEN');
+  // ينتهي بتاريخه، أو يشيله الأدمن بضغطة
+  g = api(adm, 'setFinExportGrant', 'علي', true, '2020-01-01');
+  assert.deepEqual([g.find(x => x.name === 'علي').on, g.find(x => x.name === 'علي').expired], [false, true]);
+  throwsCode(() => api(p, 'getDoctorTypes', {}), 'ERR_FIN_EXPORT_OFF');
+  api(adm, 'setFinExportGrant', 'علي', true, '2099-12-31');
+  assert.ok(api(p, 'getDoctorTypes', {}).doctors);
+  api(adm, 'setFinExportGrant', 'علي', false);
+  throwsCode(() => api(p, 'getDoctorTypes', {}), 'ERR_FIN_EXPORT_OFF');
+  throwsCode(() => api(p, 'getFinance', {}), 'ERR_FORBIDDEN');
+  assert.ok(rows(gas, 'Settings').some(r => r.Key === 'FinExportGrants'));
+});
+
+test('send-to-branch window for monthly requests (date and time from/to) + countdown on the request + an alert before the target', () => {
+  const { api, login, gas, ctx } = boot();
+  const n = login('سارة', '1111'), p = login('علي', '3333'), adm = login('المدير', '1234');
+  api(adm, 'saveOrderRules', { sendFromDay: 1, sendFromHour: 0, sendToDay: 28, sendToHour: 12, remindBeforePct: 50 });
+  const R = api(n, 'getOrderRules');
+  assert.deepEqual([R.sendFromDay, R.sendToDay, R.sendToHour, R.remindBeforePct], [1, 28, 12, 50]);
+  const id = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 1 }] }).id;
+  api(p, 'bulkUpdateStatus', [id], 'قيد التجهيز');
+  const r = api(p, 'getRequests', {}).find(x => x.id === id);
+  assert.equal(r.stageNow.k, 'send', 'current stage: send to branch');
+  assert.equal(r.stageNow.role, 'procurement', 'owned by procurement');
+  const due = new Date(r.stageNow.due);
+  assert.equal(new Date(due.getTime() + 3 * 36e5).toISOString().slice(0, 16), r.orderMonth + '-28T12:59', 'due = day 28 of the order month at 12:59 (Riyadh)');
+  assert.ok(api(n, 'getMyRequests').find(x => x.id === id).stageNow, 'the nurse sees the countdown too');
+  // تنبيه قبل الموعد: لما يبقى ≤ 50% من الوقت (مرة واحدة)
+  const sa = () => rows(gas, 'StageAlerts').filter(a => a.RequestID === id && /:soon$/.test(a.Stage)).length;
+  ctx.stageLateAlerts_(r.stageNow.due - 60e3);
+  assert.equal(sa(), 1, 'a «time left» alert went to the owner');
+  ctx.stageLateAlerts_(r.stageNow.due - 30e3);
+  assert.equal(sa(), 1, 'only once');
+});
+
+test('finance doctor billing: the default rule is material only; per doctor material vs consumables for the period (net received), charged follows the settings', () => {
+  const { api, login, gas, ctx } = boot(g => {
+    g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price', 'ItemType'], [['PROPHY PASTE', '', '', 60, 'مستهلك'], ['COMPOSITE A2', '', '', 100, 'ماتيريال']]);
+  }, { realChargeDefault: true });
+  const n = login('سارة', '1111'), f = login('نواف', '7777');
+  const mk = (doctor, items) => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor, type: 'شهري', items }).id;
+  mk('د. نورة', [{ name: 'COMPOSITE A2', qty: 2 }, { name: 'PROPHY PASTE', qty: 5 }]);
+  mk('د. خالد', [{ name: 'COMPOSITE A2', qty: 1 }, { name: 'PROPHY PASTE', qty: 1 }]);
+  receiveAll(gas, ctx);
+  let fin = api(f, 'getFinance', {});
+  const row = n2 => fin.docTypes.find(d => d.name === n2);
+  assert.deepEqual([row('د. نورة').charge, row('د. نورة').material.qty, row('د. نورة').material.value, row('د. نورة').consumable.qty, row('د. نورة').consumable.value, row('د. نورة').charged],
+    ['material', 2, 200, 5, 300, 200], 'no setting = material only; consumables shown but not charged');
+  assert.equal(api(f, 'getDoctorReport', { doctor: 'د. نورة' }).summary.total, 200, 'the doctor report uses the same rule');
+  api(f, 'setDoctorCharge', 'د. خالد', 'all');
+  fin = api(f, 'getFinance', {});
+  assert.deepEqual([row('د. خالد').charge, row('د. خالد').charged], ['all', 160], 'set to all: both are charged');
+  api(f, 'setDoctorCharge', 'د. خالد', 'consumable');
+  fin = api(f, 'getFinance', {});
+  assert.deepEqual([row('د. خالد').charge, row('د. خالد').charged], ['consumable', 60]);
+  assert.equal(fin.billing.find(b => b.name === 'د. نورة').value, 200, 'billing table agrees');
+});
+
 test('doctor report: charged on net received (not approval), returns deducted once procurement receives them, material share of the box, pending not charged', () => {
   const { api, login, gas, ctx } = boot(g => {
     g.seed('ItemsCatalog', ['ItemName', 'CommercialName', 'Category', 'Price', 'ItemType'], [['PROPHY PASTE', '', '', 60, 'مستهلك'], ['COMPOSITE A2', '', '', 100, 'ماتيريال']]);
@@ -3934,9 +4029,14 @@ test('external orders: pick items from a request, group by supplier, RFQ snapsho
   // تصنيف «بانتظار المورد الخارجي»: الطلب كله يُعلَّم ولو صنف واحد منه في طلبية لم تصل
   const ew = tok => (api(tok, 'getRequests', {}).find(x => x.id === id) || {}).extWait;
   assert.deepEqual([ew(p).items, ew(p).suppliers, ew(p).expected], [['PROPHY PASTE'], ['مؤسسة النهدي'], today], 'request flagged as awaiting the external supplier');
+  assert.deepEqual(ew(p).lines.map(l => [l.item, l.remaining, l.supplier, l.expected]), [['PROPHY PASTE', 20, 'مؤسسة النهدي', today]], 'only the waiting item, with what is left to send');
   assert.deepEqual([ew(login('فيصل', '6666')).items, ew(login('فيصل', '6666')).suppliers], [['PROPHY PASTE'], []], 'management sees the flag without supplier names');
   const other = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'طارئ', items: [{ name: 'DENTAL FLOSS', qty: 1 }] }).id;
   assert.equal(ew.call(null, p) && (api(p, 'getRequests', {}).find(x => x.id === other) || {}).extWait, undefined, 'a request with nothing at the supplier is not flagged');
+  // صنف انرسل كامل من نفس الطلب ما يظهر بين المنتظرة
+  api(p, 'bulkUpdateStatus', [id], 'قيد التجهيز');
+  api(p, 'dispatchItems', id, ['PROPHY PASTE']);
+  assert.equal((api(p, 'getRequests', {}).find(x => x.id === id) || {}).extWait, undefined, 'sent in full → no longer awaiting the supplier');
   // reminder on the expected day — once a day
   gas.mails.length = 0;
   assert.equal(ctx.extOrderReminders_(Date.now()), 1);

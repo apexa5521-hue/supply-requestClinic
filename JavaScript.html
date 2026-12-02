@@ -1019,7 +1019,22 @@ function slaTag(r) {
   return x ? '<div class="sla over" title="' + esc(t('sla_late_h')) + '">' + icon('alert', 'i-sm') + '<span>' + esc(t('sla_late', { s: t('sla_' + x.k), h: fmtNum(x.hrs, 0), t: x.target })) + '</span></div>' : '';
 }
 /* الطارئ: شريط المهلة (48 ساعة افتراضياً) من الرفع حتى الموعد */
+/* عدّاد المرحلة الجارية: من المسؤول وكم باقي على موعدها (أو كم تأخر) — يظهر لكل طلب مفتوح */
+const STAGE_ROLE_SCREEN = { doctor: 'doctor', branch: 'branch', procurement: 'procurement', driver: 'driver', nurse: 'nurse' };
+function stageClock(r) {
+  const x = r.stageNow; if (!x || !x.due) return '';
+  const left = (x.due - Date.now()) / 36e5, mine = S.user && (STAGE_ROLE_SCREEN[x.role] === S.user.screen || (x.role === 'driver' && S.user.screen === 'procurement'));
+  const span = Math.max(1, (x.due - (x.start || x.due)) / 36e5), pct = Math.min(100, Math.max(0, 100 - left / span * 100));
+  const fmtL = h => h >= 48 ? t('sc_days', { n: Math.floor(h / 24) }) + (Math.floor(h % 24) ? ' ' + t('sc_hours', { n: Math.floor(h % 24) }) : '') : h >= 1 ? t('sc_hours', { n: Math.floor(h) }) + (Math.round((h % 1) * 60) ? ' ' + t('sc_mins', { n: Math.round((h % 1) * 60) }) : '') : t('sc_mins', { n: Math.max(1, Math.round(h * 60)) });
+  const lbl = left > 0 ? t('stc_left', { s: t('sla_' + x.k), l: fmtL(left) }) : t('stc_over', { s: t('sla_' + x.k), l: fmtL(-left) });
+  return '<div class="sla stc' + (left <= 0 ? ' over' : pct >= 75 ? ' risk' : '') + (mine ? ' mine' : '') + '" title="' + esc(t('stc_due', { d: fmtDateTime(x.due) })) + '">' + icon('clock', 'i-sm') +
+    '<span>' + esc(lbl) + ' · <b>' + esc(t('stc_owner', { r: t('stc_role_' + x.role) })) + (x.who ? ' (' + esc(x.who) + ')' : '') + '</b>' + (mine ? ' <span class="tag late">' + esc(t('stc_yours')) + '</span>' : '') + '</span>' +
+    '<span class="sla-bar"><i data-w="' + Math.max(4, Math.round(pct)) + '%"></i></span></div>';
+}
 function slaBar(r) {
+  return stageClock(r) + slaBar0(r);
+}
+function slaBar0(r) {
   if (r.type !== 'طارئ' || !r.dueAt || ['received', 'cancelled', 'rejected'].indexOf(procStage(r)) !== -1) return '';
   const s = toDate(r.submittedAt || r.date), d = toDate(r.dueAt);
   if (!s || !d || d <= s) return '';
@@ -1441,7 +1456,7 @@ const PERM_LIST = ['overview', 'monitor', 'doctors_live', 'surveys', 'doctor_pri
 const GRANTABLE_ALL = ['receipt_audit']; // تُمنح لأي دور حتى التشغيلي
 const WF_NAV = { id: 'workflow', icon: 'route', k: 'nav_workflow' };
 /* طبيبة الجلدية: بدون أي سعر أو قيمة في صفحتها (الخادم لا يرسلها أصلاً) */
-const noPrices = () => !!(S.user && (S.user.noPrices || ['nurse', 'housekeeper'].indexOf(S.user.screen) !== -1 || (['doctor', 'branch'].indexOf(S.user.screen) !== -1 && S.user.priceView !== 'all')));
+const noPrices = () => !!(S.user && !(S.view === 'finance' && S.user.finView) && (S.user.noPrices || ['nurse', 'housekeeper'].indexOf(S.user.screen) !== -1 || (['doctor', 'branch'].indexOf(S.user.screen) !== -1 && S.user.priceView !== 'all')));
 const isMgmt = () => !!S.user && MGMT_SCREENS.indexOf(S.user.screen) !== -1;
 const hasPerm = p => !!S.user && (S.user.perms || []).indexOf(p) !== -1;
 function navItems() {
@@ -1452,6 +1467,8 @@ function navItems() {
     if (S.user.screen === 'finance') list.sort((a, b) => (b.id === 'finance') - (a.id === 'finance'));
     return list.concat([WF_NAV]);
   }
+  // التموين بسماح مؤقت من الأدمن: تبويب المالية (اطلاع وتصدير)
+  if (S.user.screen === 'procurement' && S.user.finView) return (NAV.procurement || []).concat([{ id: 'finance', icon: 'cart', k: 'nav_finance' }]);
   // الهاوس كيبر: طلب جديد وطلباتي فقط
   if (S.user.hk) return (NAV.nurse || []).filter(n => n.id === 'new' || n.id === 'mine');
   return NAV[S.user.screen] || [];
@@ -3331,6 +3348,7 @@ VIEWS.requests = {
       // قواعد الطلبات كما حددتها الإدارة/الجودة/المالية: النافذة، الصرف، الطارئ، حدود الأطباء — للتموين أيضاً
       '<div class="rule-slot">' + ruleBarHtml() + '</div>' +
       '<div id="procCycle"></div>' +
+      (S.user && S.user.finExport ? '<div class="row-wrap" style="justify-content:flex-end;margin:-4px 0 8px"><button class="btn btn-sm" data-act="dtExport">' + icon('file', 'i-sm') + esc(t('dte_btn')) + '</button></div>' : '') +
       '<div id="procChips"></div><div id="procHint"></div>' +
       '<div class="card card-pad" id="procFilters" style="padding:14px"><div class="form-grid proc-grid">' +
         '<div class="input-icon">' + icon('search') + '<input class="input" data-input="procQ" value="' + esc(p.q) + '" placeholder="' + esc(t('search_requests')) + '"></div>' +
@@ -3509,7 +3527,9 @@ function renderProcList(animate) {
   $('#procChips').innerHTML = chipsHtml(PROC_GROUPS, S.proc.group, 'procGroup', groupCounts(PROC_GROUPS, procFiltered(true)));
   const dw = $('#procDocW'); if (dw) dw.innerHTML = doctorSelect(S.proc.list, S.proc.doctor, 'procDoctor');
   const hint = $('#procHint');
-  if (hint) hint.innerHTML = S.proc.group === 'review' ? '<div class="alert info" style="margin:0 0 12px"><span class="alert-ic">' + icon('info') + '</span><span>' + esc(t('proc_review_hint')) + '</span></div>' : '';
+  if (hint) hint.innerHTML = S.proc.group === 'review' ? '<div class="alert info" style="margin:0 0 12px"><span class="alert-ic">' + icon('info') + '</span><span>' + esc(t('proc_review_hint')) + '</span></div>'
+    : S.proc.group === 'extwait' ? '<div class="alert info ew-bar" style="margin:0 0 12px"><span class="alert-ic">' + icon('clock') + '</span><span>' + esc(t('ew_hint')) + '</span>' +
+      '<button class="btn btn-primary btn-sm" data-act="ewXlsx">' + icon('file', 'i-sm') + esc(t('ew_export')) + '</button></div>' : '';
   const list = procFiltered();
   $('#procCount').textContent = list.length + ' / ' + S.proc.list.length;
   if (!S.proc.list.length) box.innerHTML = emptyState('inbox', t('no_requests'), t('no_requests_sub'));
@@ -3724,13 +3744,19 @@ function procItemsHtml(r) {
   const open = data.items.filter(it => it.remainingQty > 0);
   const rid = esc(r.id);
   const crOpen = crCan(r) && open.some(it => !it.replaced) && data.items.some(it => (it.sentQty || 0) > 0);
-  return shipSummary(data.items, data.shipments, r) +
+  // تبويب «بانتظار المورد الخارجي»: داخل الطلب الأصناف اللي تنتظر المورد فقط (المرسلة تختفي) — مع «عرض الكل»
+  const ewOnly = S.proc.group === 'extwait' && r.extWait && !(S.proc.ewAll || {})[r.id];
+  const ewSet = ewOnly ? new Set(r.extWait.items) : null;
+  const shown = ewOnly ? data.items.filter(it => ewSet.has(it.item) && (it.remainingQty || 0) > 0) : data.items;
+  const ewNote = S.proc.group === 'extwait' && r.extWait ? '<div class="hint ew-note">' + icon('clock', 'i-sm') + ' ' + esc(ewOnly ? t('ew_only', { n: shown.length, m: data.items.length }) : t('ew_all_on')) +
+    ' <button type="button" class="link-btn" data-act="ewToggle" data-id="' + rid + '">' + esc(t(ewOnly ? 'ew_show_all' : 'ew_show_wait')) + '</button></div>' : '';
+  return ewNote + (ewOnly ? '' : shipSummary(data.items, data.shipments, r)) +
     (crOpen ? '<div class="cr-bar"><button type="button" class="btn btn-sm btn-ghost link-danger" data-act="crOpen" data-id="' + rid + '">' + icon('x', 'i-sm') + esc(t('cr_btn')) + '</button><span class="hint">' + esc(t('cr_bar_hint')) + '</span></div>' : '') +
     '<div class="table-wrap"><table class="table dsp-table"><thead><tr>' +
       (canPick ? '<th style="width:36px">' + (open.length ? '<input type="checkbox" class="check" data-change="dspAll" data-id="' + rid + '" title="' + esc(t('select_remaining')) + '" aria-label="' + esc(t('select_remaining')) + '">' : '') + '</th>' : '') +
       '<th>' + esc(t('items')) + '</th><th class="num">' + esc(t('requested')) + '</th><th class="num">' + esc(t('approved')) + '</th><th>' + esc(t('item_status')) + '</th><th>' + esc(t('sent_progress')) + '</th>' +
       (canDispatch ? '<th class="num">' + esc(t('this_shipment')) + '</th>' : '') + '<th style="width:44px"></th></tr></thead><tbody>' +
-    data.items.map(it => {
+    shown.map(it => {
       // الصنف الذي حلّ محله بديل معتمد: مقفل ويظهر مشطوباً (الإرسال من سطر البديل)
       const appr = it.replaced ? it.target : it.approvedQty === '' || it.approvedQty === null ? it.requestedQty : it.approvedQty;
       const left = it.remainingQty || 0, sent = it.sentQty || 0, tgt = it.target || 0;
@@ -3766,6 +3792,23 @@ function procItemsHtml(r) {
       (!editable ? '<span class="hint">' + icon('lock', 'i-sm') + ' ' + esc(t(r.doctorApproved ? 'qty_by_doctor' : 'approval_locked')) + '</span>' : '') +
     '</div>';
 }
+ACT.ewToggle = el => {
+  const id = el.dataset.id; S.proc.ewAll = S.proc.ewAll || {}; S.proc.ewAll[id] = !S.proc.ewAll[id];
+  const exp = document.getElementById('exp-' + id), r = S.proc.list.find(x => x.id === id);
+  if (exp && r) procRedrawItems(exp, r);
+};
+/* تصدير الأصناف المنتظرة من المورد فقط (المرسل من نفس الطلب لا يظهر) — لمتابعة المندوب */
+ACT.ewXlsx = () => {
+  const list = procFiltered().filter(r => r.extWait && (r.extWait.lines || []).length);
+  const rows = [];
+  list.forEach(r => r.extWait.lines.forEach(l => rows.push([r.id, ymdOf(r.submittedAt || r.date), t(r.type === 'طارئ' ? 'type_emergency' : 'type_monthly'), r.branch || '', r.clinic || '', docLabel(r), r.nurse || '',
+    l.item, l.remaining, l.target, l.sent, l.supplier || '', (l.orders || []).join('، '), l.expected || '', l.expected && l.expected < todayStr() ? t('ew_late') : ''])));
+  if (!rows.length) { toast(t('no_match'), 'warning'); return; }
+  const blob = xlsxBlob(t('stg_extwait').slice(0, 30), [t('xl_req'), t('xl_date'), t('xl_type'), t('xl_branch'), t('xl_clinic'), t('xl_doctor'), t('xl_nurse'), t('items'), t('ew_left'), t('approved'), t('ds_sent'), t('ew_supplier'), t('ew_order'), t('ew_expected'), t('ew_state')],
+    rows, [18, 12, 10, 14, 22, 22, 16, 34, 10, 9, 9, 22, 14, 12, 10]);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'awaiting-supplier-items-' + todayStr() + '.xlsx';
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+};
 function loadProcItems(id, silent) {
   return call('getRequestItemsFull', id).then(data => {
     S.proc.items[id] = data;
@@ -4365,7 +4408,7 @@ function reportHtml(d, range) {
     '<div class="rep-meta"><h2>' + esc(t('rep_title')) + '</h2>' +
       '<div><b>' + esc(t('rep_doctor')) + ':</b> ' + esc(d.doctor) + '</div>' +
       '<div><b>' + esc(t('rep_period')) + ':</b> ' + esc(periodLabel(range)) + '</div>' +
-      (d.charge && d.charge !== 'all' ? '<div><b>' + esc(t('ch_label')) + ':</b> ' + esc(t('ch_' + d.charge)) + '</div>' : '') +
+      (d.charge ? '<div><b>' + esc(t('ch_label')) + ':</b> ' + esc(t('ch_' + d.charge)) + '</div>' : '') +
       '<div class="muted">' + esc(t('rep_generated')) + ' ' + esc(fmtDateTime(d.generatedAt)) + '</div></div></div>';
   const custody = d.custody || [];
   if (!d.rows.length && !custody.length) return '<div class="rep">' + head + emptyState('inbox', t('rep_empty')) + '</div>';
@@ -4655,7 +4698,7 @@ function billingHtml(rows) {
 }
 function rpStatsHtml(st, range) {
   RP_NM = rpMoneyElsewhere();
-  try { return rpStatsHtml_(st, range) + (RP_NM ? '<div class="alert info"><span class="alert-ic">' + icon('cart') + '</span><span>' + esc(t('rp_money_in_fin')) + ' <button type="button" class="link-btn" data-act="nav" data-view="finance">' + esc(t('nav_finance')) + '</button></span></div>' : ''); } finally { RP_NM = false; }
+  try { return periodBasisNote() + rpStatsHtml_(st, range) + (RP_NM ? '<div class="alert info"><span class="alert-ic">' + icon('cart') + '</span><span>' + esc(t('rp_money_in_fin')) + ' <button type="button" class="link-btn" data-act="nav" data-view="finance">' + esc(t('nav_finance')) + '</button></span></div>' : ''); } finally { RP_NM = false; }
 }
 function rpStatsHtml_(st, range) {
   const s = st.summary, cur = ' ' + t('currency');
@@ -5719,6 +5762,7 @@ const SLA_FIELD = { appr: 'slaAppr', prep: 'slaPrep', send: 'slaSend', arr: 'sla
 const RULE_FIELDS = [
   { sec: 'rl_monthly', icon: 'calendar', fields: [['winStart', 'rl_win_start', 1, 31], ['winEnd', 'rl_win_end', 1, 31], ['dispatchDay', 'rl_dispatch', 1, 31, 'rl_dispatch_h'], ['monthlyMax', 'rl_monthly_max', 0, 99, 'rl_zero'], ['monthlyLock', 'rl_monthly_lock', 0, 1, 'rl_monthly_lock_h', 'toggle']] },
   { sec: 'rl_emergency', icon: 'zap', fields: [['emergencyMax', 'rl_em_max', 0, 99, 'rl_zero'], ['emergencyHours', 'rl_em_hours', 3, 48, 'rl_em_hours_h'], ['emergencyMaxItems', 'rl_em_items', 0, 200, 'rl_em_items_h']] },
+  { sec: 'rl_send_win', icon: 'truck', hint: 'rl_send_win_h', fields: [['sendFromDay', 'rl_send_from_day', 1, 31], ['sendFromHour', 'rl_send_from_hour', 0, 23], ['sendToDay', 'rl_send_to_day', 1, 31], ['sendToHour', 'rl_send_to_hour', 0, 23, 'rl_send_to_h'], ['remindBeforePct', 'rl_remind_pct', 0, 90, 'rl_remind_pct_h']] },
   { sec: 'rl_free', icon: 'lock', fields: [['freeLocked', 'rl_free_lock', 0, 1, 'rl_free_lock_h', 'toggle']] },
   { sec: 'rl_remind', icon: 'bell', fields: [['remindOn', 'rl_remind_on', 0, 1, 'rl_remind_on_h', 'toggle', ['rl_off', 'rl_on']], ['remindDaysBefore', 'rl_remind_days', 0, 10, 'rl_remind_days_h'], ['remindHour', 'rl_remind_hour', 0, 23, 'rl_remind_hour_h']] },
   // الوقت المستهدف لكل مرحلة (ساعات) — مؤشرات الأداء
@@ -5736,7 +5780,7 @@ function renderRulesForm() {
   if (!box || !R) return;
   const ro = !R.canEdit;
   box.innerHTML = (ro ? '<div class="hint" style="margin-bottom:12px">' + icon('lock', 'i-sm') + ' ' + esc(t('rl_readonly')) + '</div>' : '') +
-    '<div class="grid-2">' + RULE_FIELDS.map(g => '<section class="card"><div class="card-head"><h3>' + icon(g.icon) + esc(t(g.sec)) + '</h3></div><div class="card-body stack">' +
+    '<div class="grid-2">' + RULE_FIELDS.map(g => '<section class="card"><div class="card-head"><h3>' + icon(g.icon) + esc(t(g.sec)) + '</h3></div><div class="card-body stack">' + (g.hint ? '<div class="hint">' + esc(t(g.hint, { a: R.winStart, b: R.winEnd })) + '</div>' : '') +
       g.fields.map(f => '<div class="field"><label for="rl_' + f[0] + '">' + esc(t(f[1])) + '</label>' +
         (f[5] === 'toggle'
           ? '<select class="select rl-in" id="rl_' + f[0] + '" data-k="' + f[0] + '" min="0" max="1"' + (ro ? ' disabled' : '') + '><option value="0"' + (R[f[0]] ? '' : ' selected') + '>' + esc(t(f[6] ? f[6][0] : 'rl_free_open')) + '</option><option value="1"' + (R[f[0]] ? ' selected' : '') + '>' + esc(t(f[6] ? f[6][1] : 'rl_free_closed')) + '</option></select>'
@@ -6907,7 +6951,7 @@ VIEWS.finance = {
   render() {
     if (!FN.month) FN.month = todayStr().slice(0, 7);
     if (!FN.to) FN.to = todayStr();
-    const fin = hasPerm('finance'), px = hasPerm('prices_edit');
+    const fin = hasPerm('finance') || finViewOnly(), px = hasPerm('prices_edit');
     return (fin ? '<section class="card"><div class="card-body rp-filters">' +
         '<div class="field"><span class="label">' + esc(t('rep_period')) + '</span>' + segmented('fnMode', [{ v: 'month', label: t('rep_mode_month'), icon: 'calendar' }, { v: 'cum', label: t('rep_mode_cum'), icon: 'layers' }, { v: 'all', label: t('all_time'), icon: 'clock' }], FN.mode) + '</div>' +
         '<div class="field" id="fnMonthF"><label for="fnMonth">' + esc(t('rep_month')) + '</label><input class="input" type="month" id="fnMonth" value="' + esc(FN.month) + '"></div>' +
@@ -6915,7 +6959,7 @@ VIEWS.finance = {
         (S.branches.length ? '<div class="field"><label for="fnBranch">' + esc(t('branch')) + '</label><select class="select" id="fnBranch"><option value="">' + esc(t('all_branches')) + '</option>' + S.branches.map(b => '<option' + (b === FN.branch ? ' selected' : '') + '>' + esc(b) + '</option>').join('') + '</select></div>' : '') +
         '<button class="btn btn-primary" data-act="fnGo">' + icon('refresh', 'i-sm') + esc(t('rp_update')) + '</button>' +
       '</div></section><div id="fnBody" class="stack" style="gap:18px">' + skeletonList(2) + '</div>' : '') +
-      (fin ? '<section class="card" id="fnChargeCard"><div class="card-head"><div><h2>' + icon('steth') + esc(t('ch_title')) + '</h2><div class="hint">' + esc(t('ch_sub')) + '</div></div>' +
+      (hasPerm('finance') ? '<section class="card" id="fnChargeCard"><div class="card-head"><div><h2>' + icon('steth') + esc(t('ch_title')) + '</h2><div class="hint">' + esc(t('ch_sub')) + '</div></div>' +
         '<div class="input-icon" style="width:240px">' + icon('search') + '<input class="input" id="fnChQ" data-input="fnChQ" value="' + esc(FN.chQ || '') + '" placeholder="' + esc(t('da_search')) + '"></div></div>' +
         '<div class="card-body" id="fnCharges">' + skeletonList(2) + '</div></section>' : '') +
       (px ? '<section class="card" id="fnPriceCard"><div class="card-head"><div><h2>' + icon('tag') + esc(t('fn_prices_title')) + '</h2><div class="hint">' + esc(t('fn_prices_sub')) + '</div></div>' +
@@ -6926,13 +6970,13 @@ VIEWS.finance = {
   mount(root) {
     $$('.segmented', root).forEach(placeThumb);
     fnSyncMode();
-    if (hasPerm('finance')) { fnLoad(); fnLoadCharges(); }
+    if (hasPerm('finance')) { fnLoad(); fnLoadCharges(); } else if (finViewOnly()) fnLoad();
     if (hasPerm('prices_edit')) {
       fnLoadPrices();
       const ch = $('#fnIssues'); if (ch) ch.addEventListener('change', () => { FN.issuesOnly = ch.checked; renderPrices(); });
     }
   },
-  refresh() { if (hasPerm('finance')) fnLoad(true); }
+  refresh() { if (hasPerm('finance') || finViewOnly()) fnLoad(true); }
 };
 /* حسبة الأطباء: ما يُحسب على كل طبيب من طلباته (مستهلك / ماتيريال / الاثنين) — يطبَّق على كل تقاريره فوراً */
 const CHARGES = ['all', 'consumable', 'material'];
@@ -7014,13 +7058,116 @@ function fnHtml(d, range) {
       '<section class="card"><div class="card-head"><h3>' + icon('pin') + esc(t('rp_by_branch')) + '</h3></div><div class="card-body">' + rpTable(d.branches, areaCols('branch')) + '</div></section>' +
       '<section class="card"><div class="card-head"><h3>' + icon('building') + esc(t('rp_by_clinic')) + '</h3></div><div class="card-body">' + rpTable(d.clinics, areaCols('clinic')) + '</div></section>' +
     '</div>' +
-    billingHtml(d.billing) + docBranchHtml(d.docBranches) +
+    docTypesHtml(d.docTypes, range) + billingHtml(d.billing) + docBranchHtml(d.docBranches) +
     '<div class="grid-2">' +
       '<section class="card"><div class="card-head"><div><h3>' + icon('steth') + esc(t('rp_by_doctor')) + '</h3><div class="hint">' + esc(t('fn_doc_all_hint')) + '</div></div></div><div class="card-body">' + rpTable(d.doctors.slice(0, 15), areaCols('rep_doctor')) + '</div></section>' +
       '<section class="card"><div class="card-head"><h3>' + icon('package') + esc(t('rep_top')) + '</h3></div><div class="card-body">' +
         rpTable(d.topItems, [{ h: t('items'), v: r => '<b>' + esc(r.item) + '</b>' }, { h: t('rep_qty'), num: 1, v: r => fmtNum(r.qty, 0) }, { h: t('rp_value'), num: 1, v: r => '<b>' + fmtNum(r.value, 2) + '</b>' }]) + '</div></section>' +
     '</div>';
 }
+/* حسبة الأطباء للفترة: كم ماتيريال وكم مستهلك على كل طبيب — الضغط على الكمية يعرض الأصناف وأرقام طلباتها، وعلى المبلغ يعرض القيم بالضبط حسب المستلم */
+const DT_TYPES = { material: ['ماتيريال'], consumable: ['مستهلك'], tools: ['أدوات', 'جهاز'] };
+function docTypesHtml(list, range) {
+  if (!list || !list.length) return '';
+  const np = noPrices(), q = (FN.dtQ || '').toLowerCase();
+  const rows = list.filter(r => !q || r.name.toLowerCase().indexOf(q) !== -1);
+  const hasTools = list.some(r => r.tools && r.tools.qty);
+  const cell = (r, k) => { const c = r[k] || {}; if (!c.qty) return '<td class="num muted">—</td>' + (np ? '' : '<td class="num muted">—</td>');
+    const off = !chargedClient(r.charge, k);
+    return '<td class="num"><button type="button" class="link-btn" data-act="dtDrill" data-doc="' + esc(r.name) + '" data-k="' + k + '" data-m="qty" title="' + esc(t('dt_qty_h')) + '">' + fmtNum(c.qty, 0) + '</button></td>' +
+      (np ? '' : '<td class="num' + (off ? ' dt-off' : '') + '"><button type="button" class="link-btn" data-act="dtDrill" data-doc="' + esc(r.name) + '" data-k="' + k + '" data-m="val" title="' + esc(t('dt_val_h')) + '">' + fmtNum(c.value, 2) + '</button>' + (off ? '<div class="hint">' + esc(t('ch_not_charged')) + '</div>' : '') + '</td>'); };
+  const head2 = k => '<th class="num">' + esc(t('dt_units')) + '</th>' + (np ? '' : '<th class="num">' + esc(t('dt_amount')) + '</th>');
+  return '<section class="card" id="fnDocTypes"><div class="card-head"><div><h2>' + icon('steth') + esc(t('dt_title', { p: periodLabel(range) })) + '</h2><div class="hint">' + esc(t('dt_sub')) + '</div></div>' +
+    '<div class="row-wrap"><div class="input-icon" style="width:220px">' + icon('search') + '<input class="input" data-input="fnDtQ" value="' + esc(FN.dtQ || '') + '" placeholder="' + esc(t('db_search')) + '"></div>' +
+      '<button class="btn btn-sm btn-primary" data-act="dtExport">' + icon('file', 'i-sm') + esc(t('dte_btn')) + '</button></div></div>' +
+    '<div class="card-body" style="padding-bottom:0">' + periodBasisNote() + '</div>' +
+    '<div class="card-body"><div class="table-wrap"><table class="table dt-table"><thead><tr><th rowspan="2">' + esc(t('rep_doctor')) + '</th><th rowspan="2">' + esc(t('ch_label')) + '</th>' +
+      '<th colspan="' + (np ? 1 : 2) + '" class="dt-mat">' + esc(t('dt_material')) + '</th><th colspan="' + (np ? 1 : 2) + '">' + esc(t('dt_consumable')) + '</th>' + (hasTools ? '<th colspan="' + (np ? 1 : 2) + '">' + esc(t('dt_tools')) + '</th>' : '') +
+      (np ? '' : '<th rowspan="2" class="num">' + esc(t('dt_charged')) + '</th>') + '<th rowspan="2"></th></tr><tr>' + head2() + head2() + (hasTools ? head2() : '') + '</tr></thead><tbody>' +
+    rows.map(r => '<tr><td><b>' + esc(r.name) + '</b><div class="hint">' + esc(t('dt_reqs', { n: r.requests })) + '</div></td><td><span class="tag">' + esc(t('ch_' + r.charge)) + '</span></td>' +
+      cell(r, 'material') + cell(r, 'consumable') + (hasTools ? cell(r, 'tools') : '') + (np ? '' : '<td class="num"><b>' + fmtNum(r.charged || 0, 2) + '</b>' + (r.chargedE ? '<div class="hint">' + esc(t('dt_split', { m: fmtNum(r.chargedM || 0, 2), e: fmtNum(r.chargedE, 2) })) + '</div>' : '') + '</td>') +
+      '<td class="num"><button class="btn btn-ghost btn-sm" data-act="dtXlsx" data-doc="' + esc(r.name) + '" title="' + esc(t('rep_csv')) + '">' + icon('file', 'i-sm') + '</button></td></tr>').join('') +
+    '</tbody>' + (np ? '' : '<tfoot><tr><td colspan="2"><b>' + esc(t('rep_total')) + '</b></td>' + ['material', 'consumable'].concat(hasTools ? ['tools'] : []).map(k => '<td class="num">' + fmtNum(rows.reduce((a, r) => a + ((r[k] || {}).qty || 0), 0), 0) + '</td><td class="num">' + fmtNum(rows.reduce((a, r) => a + ((r[k] || {}).value || 0), 0), 2) + '</td>').join('') +
+      '<td class="num"><b>' + fmtNum(rows.reduce((a, r) => a + (r.charged || 0), 0), 2) + '</b></td><td></td></tr></tfoot>') + '</table></div></div></section>';
+}
+/* مفهوم الشهر: الشهري يُحسب في شهر طلبه (يُرفع في نافذة الشهر السابق)، والطارئ في شهر رفعه */
+function periodBasisNote() {
+  const R = S.rules && S.rules.winStart ? S.rules : { winStart: 15, winEnd: 20 };
+  return '<div class="alert info period-note"><span class="alert-ic">' + icon('calendar') + '</span><span>' + esc(t('pb_note', { a: R.winStart, b: R.winEnd })) + '</span></div>';
+}
+/* تصدير شيت كل الأطباء: كم صنف وكم ماتيريال وكم مستهلك من المستلم — بالشهر والفرع (المالية والتموين) */
+ACT.dtExport = () => {
+  const cur = todayStr().slice(0, 7), months = [];
+  let y = Number(cur.slice(0, 4)), mo = Number(cur.slice(5, 7)) + 1;
+  if (mo > 12) { mo = 1; y++; }
+  for (let i = 0; i < 14; i++) { months.push(y + '-' + ('0' + mo).slice(-2)); mo--; if (mo < 1) { mo = 12; y--; } }
+  const m = openModal({ title: esc(t('dte_btn')), icon: 'file', size: 'sm',
+    body: '<div class="field"><label for="dteM">' + esc(t('dte_month')) + '</label><select class="select" id="dteM">' + months.map(x => '<option value="' + x + '"' + (x === cur ? ' selected' : '') + '>' + esc(monthLabel(x)) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label for="dteB">' + esc(t('branch')) + '</label><select class="select" id="dteB"><option value="">' + esc(t('all_branches')) + '</option>' + (S.branches || []).map(b => '<option>' + esc(b) + '</option>').join('') + '</select></div>' +
+      periodBasisNote() + '<div class="field-error hidden">' + icon('alert', 'i-sm') + '<span></span></div>',
+    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="dteGo">' + icon('file', 'i-sm') + esc(t('rep_csv')) + '</button>' });
+  $('#dteGo', m.el).addEventListener('click', e => {
+    const b = e.currentTarget, mon = $('#dteM', m.el).value, br = $('#dteB', m.el).value, rg = monthRange(mon);
+    busy(b, true);
+    call('getDoctorTypes', Object.assign({ branch: br }, rg)).then(d => {
+      busy(b, false); closeModal(m);
+      const np = d.noPrices;
+      const tc = k => [t('dt_' + k) + ' · ' + t('dt_units')].concat(np ? [] : [t('dt_' + k) + ' · ' + t('dt_amount')]);
+      const val = (o, k) => [(o[k] || {}).qty || 0].concat(np ? [] : [(o[k] || {}).value || 0]);
+      const head1 = [t('rep_doctor'), t('ch_label'), t('dte_reqs')].concat(tc('material'), tc('consumable'), tc('tools')).concat(np ? [] : [t('dt_charged'), t('dte_charged_m'), t('dte_charged_e')]);
+      const rows1 = d.doctors.map(o => [o.name, t('ch_' + o.charge), o.requests].concat(val(o, 'material'), val(o, 'consumable'), val(o, 'tools')).concat(np ? [] : [o.charged || 0, o.chargedM || 0, o.chargedE || 0]));
+      const head2 = [t('rep_doctor'), t('branch'), t('ch_label'), t('dte_items'), t('dte_reqs')].concat(tc('material'), tc('consumable'), tc('tools')).concat(np ? [] : [t('dt_charged')]);
+      const rows2 = d.byBranch.map(o => [o.name, o.branch, t('ch_' + o.charge), o.items, o.requests].concat(val(o, 'material'), val(o, 'consumable'), val(o, 'tools')).concat(np ? [] : [o.charged || 0]));
+      const W = (S.rules || {}).winStart || 15, W2 = (S.rules || {}).winEnd || 20;
+      const info = [[t('rep_period'), monthLabel(mon)], [t('branch'), br || t('all_branches')], [t('rep_generated'), fmtDateTime(d.generatedAt)],
+        [t('dx_note'), t('pb_note', { a: W, b: W2 })], [t('dx_note'), t('dx_note_txt')]];
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(xlsxBook([
+        { name: t('dte_s1'), head: head1, rows: rows1, widths: [26, 18, 8, 10, 12, 10, 12, 10, 12, 12, 12, 12] },
+        { name: t('dte_s2'), head: head2, rows: rows2, widths: [26, 14, 18, 8, 8, 10, 12, 10, 12, 10, 12, 12] },
+        { name: t('dx_sheet_sum'), head: [t('dx_field'), t('dx_val')], rows: info, widths: [22, 90], filter: false }]));
+      a.download = 'doctors-material-consumables-' + mon + (br ? '-branch' : '') + '.xlsx';
+      document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    }).catch(er => { busy(b, false); const x = $('.field-error', m.el); x.querySelector('span').textContent = errMsg(er); x.classList.remove('hidden'); });
+  });
+};
+const chargedClient = (charge, k) => charge === 'all' || (charge || 'material') === k;
+ACT.fnDtQ = debounce(el => { FN.dtQ = el.value.trim(); const sec = $('#fnDocTypes'); if (sec && FN.data) { sec.outerHTML = docTypesHtml(FN.data.docTypes, FN.range); const i = $('#fnDocTypes [data-input="fnDtQ"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } } }, 200);
+function dtReport(doc) {
+  FN.docRep = FN.docRep || {};
+  const k = doc + '|' + JSON.stringify(FN.range || {});
+  return FN.docRep[k] ? Promise.resolve(FN.docRep[k]) : call('getDoctorReport', Object.assign({ doctor: doc }, FN.range || {})).then(d => (FN.docRep[k] = d));
+}
+ACT.dtXlsx = el => dtReport(el.dataset.doc).then(d => exportReportCsv(d, FN.range || {})).catch(e => toast(errMsg(e), 'error'));
+ACT.dtDrill = el => {
+  const doc = el.dataset.doc, k = el.dataset.k, mode = el.dataset.m, types = DT_TYPES[k], np = noPrices();
+  const m = openModal({ title: esc(t('dt_' + k)) + ' · ' + esc(doc), sub: esc(periodLabel(FN.range || {})), icon: k === 'material' ? 'layers' : 'package', size: 'lg', body: skeletonList(3),
+    foot: '<button class="btn btn-sm" data-act="dtXlsx" data-doc="' + esc(doc) + '">' + icon('file', 'i-sm') + esc(t('rep_csv')) + '</button><span class="spacer"></span><button class="btn" data-close>' + esc(t('close')) + '</button>' });
+  dtReport(doc).then(d => {
+    const lines = [];
+    d.rows.forEach(r => r.items.forEach(it => { if (!it.company && types.indexOf(it.type) !== -1 && it.qty) lines.push(Object.assign({ req: r.id, date: r.date, clinic: r.clinic, by: r.orderedBy }, it)); }));
+    const body = $('.modal-body', m.el); if (!body) return;
+    if (!lines.length) { body.innerHTML = emptyState('inbox', t('rep_empty')); return; }
+    if (mode === 'qty') {
+      // كل صنف: الكمية الصافية وأرقام الطلبات اللي فيها (اضغط الرقم لفتح الطلب)
+      const by = {};
+      lines.forEach(l => { const b = by[l.item] || (by[l.item] = { item: l.item, qty: 0, reqs: [] }); b.qty += l.qty; b.reqs.push({ id: l.req, q: l.qty }); });
+      const list = Object.values(by).sort((a, b) => b.qty - a.qty);
+      body.innerHTML = '<div class="hint">' + esc(t('dt_qty_note', { n: list.length, u: fmtNum(lines.reduce((a, l) => a + l.qty, 0), 0) })) + '</div><div class="table-wrap"><table class="table"><thead><tr><th>' + esc(t('items')) + '</th><th class="num">' + esc(t('dx_net')) + '</th><th>' + esc(t('dx_requests_ids')) + '</th></tr></thead><tbody>' +
+        list.map(b => '<tr><td><b>' + esc(b.item) + '</b></td><td class="num"><b>' + fmtNum(b.qty, 0) + '</b></td><td>' + b.reqs.map(x => '<button type="button" class="link-btn mono" data-act="detail" data-id="' + esc(x.id) + '">' + esc(x.id) + '</button> <span class="muted">×' + x.q + '</span>').join(' · ') + '</td></tr>').join('') + '</tbody></table></div>';
+      return;
+    }
+    // المبالغ بالضبط: كل سطر = الصافي المستلم × سعر الاستلام المثبّت
+    const sum = lines.reduce((a, l) => a + (l.value || 0), 0), chg = lines.reduce((a, l) => a + (l.total || 0), 0);
+    body.innerHTML = '<div class="hint">' + esc(t('dt_val_note')) + '</div><div class="table-wrap"><table class="table"><thead><tr><th>#</th><th>' + esc(t('date')) + '</th><th>' + esc(t('items')) + '</th><th class="num">' + esc(t('dx_received')) + '</th><th class="num">' + esc(t('dx_returned')) + '</th><th class="num">' + esc(t('dx_net')) + '</th>' +
+      (np ? '' : '<th class="num">' + esc(t('rep_price')) + '</th><th class="num">' + esc(t('dx_value')) + '</th>') + '</tr></thead><tbody>' +
+      lines.sort((a, b) => (toDate(a.date) || 0) - (toDate(b.date) || 0)).map(l => '<tr><td><button type="button" class="link-btn mono" data-act="detail" data-id="' + esc(l.req) + '">' + esc(l.req) + '</button>' + (l.by && l.by !== doc ? '<div class="hint">' + esc(t('dx_ordered_by')) + ': ' + esc(l.by) + '</div>' : '') + '</td><td>' + esc(fmtDate(l.date)) + '</td><td>' + esc(l.item) + '</td>' +
+        '<td class="num">' + fmtNum(l.receivedQty, 0) + '</td><td class="num">' + (l.returnedQty ? fmtNum(l.returnedQty, 0) : '—') + '</td><td class="num"><b>' + fmtNum(l.qty, 0) + '</b></td>' +
+        (np ? '' : '<td class="num">' + (l.priceHidden ? '—' : fmtNum(l.unitPrice || 0, 2)) + '</td><td class="num"><b>' + (l.priceHidden ? '—' : fmtNum(l.value || 0, 2)) + '</b></td>') + '</tr>').join('') + '</tbody>' +
+      (np ? '' : '<tfoot><tr><td colspan="7"><b>' + esc(t('rep_total')) + '</b></td><td class="num"><b>' + fmtNum(sum, 2) + '</b></td></tr>' +
+        '<tr><td colspan="7">' + esc(t('dt_charged')) + ' (' + esc(t('ch_' + d.charge)) + ')</td><td class="num"><b>' + fmtNum(chg, 2) + '</b></td></tr></tfoot>') + '</table></div>';
+  }).catch(e => { const b = $('.modal-body', m.el); if (b) b.innerHTML = emptyState('alert', errMsg(e)); });
+};
 /* صرف كل طبيب في كل فرع منفصلاً + إجماليه في الفروع (للمالية) */
 function docBranchHtml(db) {
   if (!db || !db.rows || !db.rows.length || noPrices()) return '';
@@ -9125,6 +9272,7 @@ VIEWS.users = {
       '<button class="btn btn-primary" data-act="userNew">' + icon('plus', 'i-sm') + esc(t('add_user')) + '</button></div></div>' +
       '<div class="card-body stack">' + (S.hasAdmin ? '' : '<div class="alert danger"><span class="alert-ic">' + icon('shield') + '</span><span><b>' + esc(t('no_admin_title')) + '</b> ' + esc(t('no_admin_hint')) + '</span></div>') +
       '<div id="uLinks"></div><div id="uTable"><div class="skel" style="height:120px"></div></div></div></section>' +
+      '<section class="card" id="feCard"><div class="card-head"><div><h2>' + icon('file') + esc(t('fe_title')) + '</h2><div class="hint">' + esc(t('fe_sub')) + '</div></div></div><div class="card-body"><div id="feBox"><div class="skel" style="height:60px"></div></div></div></section>' +
       '<section class="card"><div class="card-head"><div><h2>' + icon('shield') + esc(t('roles_title')) + '</h2><div class="hint">' + esc(t('roles_sub')) + '</div></div>' +
       '<button class="btn btn-soft" data-act="roleNew">' + icon('plus', 'i-sm') + esc(t('add_role')) + '</button></div><div class="card-body"><div id="rTable"></div></div></section>' +
       '<section class="card"><div class="card-head"><div><h2>' + icon('bell') + esc(t('nt_title')) + '</h2><div class="hint">' + esc(t('nt_sub')) + '</div></div>' +
@@ -9134,8 +9282,29 @@ VIEWS.users = {
       '<section class="card"><div class="card-head"><div><h2>' + icon('refresh') + esc(t('su_title')) + '</h2><div class="hint">' + esc(t('su_sub')) + '</div></div>' +
       '<button class="btn btn-soft" data-act="setupNow" id="suBtn">' + icon('play', 'i-sm') + esc(t('su_run')) + '</button></div><div class="card-body"><div id="suBox" class="stack"><div class="skel" style="height:40px"></div></div></div></section>';
   },
-  mount() { renderRoles(); loadUsers(); loadBackup(); loadSetup(); loadNotify(); },
+  mount() { renderRoles(); loadUsers(); loadBackup(); loadSetup(); loadNotify(); feLoad(); },
   refresh() { loadUsers(true); }
+};
+/* سماح مؤقت لحسابات تموين محددة برؤية تبويب المالية (والتصدير معه) — يفعّله الأدمن ويشيله بضغطة */
+const finViewOnly = () => !!(S.user && S.user.screen === 'procurement' && S.user.finView);
+function feLoad() { call('getFinExportGrants').then(feRender).catch(e => { const b = $('#feBox'); if (b) b.innerHTML = emptyState('alert', errMsg(e)); }); }
+function feRender(list) {
+  const box = $('#feBox'); if (!box) return;
+  if (!list.length) { box.innerHTML = emptyState('users', t('fe_none')); return; }
+  box.innerHTML = '<div class="table-wrap"><table class="table"><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('fe_state')) + '</th><th>' + esc(t('fe_until')) + '</th><th></th></tr></thead><tbody>' +
+    list.map(x => '<tr data-name="' + esc(x.name) + '"><td><b>' + esc(x.name) + '</b>' + (x.department ? ' ' + deptTag(x.department, true) : '') + '</td>' +
+      '<td>' + (x.on ? '<span class="badge" style="--tone:var(--t-green)"><i class="dot"></i>' + esc(x.until ? t('fe_on_until', { d: x.until }) : t('fe_on_open')) + '</span>' + (x.by ? '<div class="hint">' + esc(t('fe_by', { b: x.by })) + '</div>' : '')
+        : x.expired ? '<span class="badge" style="--tone:var(--t-gray)"><i class="dot"></i>' + esc(t('fe_expired', { d: x.until })) + '</span>' : '<span class="muted">' + esc(t('fe_off')) + '</span>') + '</td>' +
+      '<td><input class="input fe-until" type="date" value="' + esc(x.on ? x.until : '') + '" style="max-width:170px" aria-label="' + esc(t('fe_until')) + '"></td>' +
+      '<td class="num">' + (x.on ? '<button class="btn btn-danger-soft btn-sm" data-act="feSet" data-on="0">' + icon('lock', 'i-sm') + esc(t('fe_stop')) + '</button>'
+        : '<button class="btn btn-primary btn-sm" data-act="feSet" data-on="1">' + icon('check', 'i-sm') + esc(t('fe_allow')) + '</button>') + '</td></tr>').join('') + '</tbody></table></div>' +
+    '<div class="hint" style="margin-top:8px">' + icon('info', 'i-sm') + ' ' + esc(t('fe_hint')) + '</div>';
+}
+ACT.feSet = el => {
+  const tr = el.closest('tr'), on = el.dataset.on === '1', until = $('.fe-until', tr).value;
+  busy(el, true);
+  call('setFinExportGrant', tr.dataset.name, on, on ? until : '').then(list => { feRender(list); toast(t(on ? 'fe_done_on' : 'fe_done_off', { n: tr.dataset.name }), 'success'); })
+    .catch(e => { busy(el, false); toast(errMsg(e), 'error'); });
 };
 /* أنواع الإشعارات: لكل نوع تشغيل/إيقاف، الإيميل، الجوال، وأدوار تستلم نسخة */
 let NT = null;
@@ -11673,6 +11842,44 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { fe_title: 'سماح رؤية تبويب المالية (التموين)', fe_sub: 'لحسابات تموين محددة وقت الجرد: يرون تبويب المالية ويصدّرون منه (اطلاع فقط بدون تعديل) — بتاريخ انتهاء أو حتى تشيله', fe_none: 'لا توجد حسابات تموين', fe_state: 'الحالة', fe_until: 'حتى تاريخ (اختياري)',
+  fe_on_until: 'مسموح حتى {d}', fe_on_open: 'مسموح — حتى يُشال', fe_off: 'غير مسموح', fe_expired: 'انتهى في {d}', fe_by: 'بواسطة {b}', fe_allow: 'سماح', fe_stop: 'إيقاف',
+  fe_hint: 'يظهر لهم تبويب «المالية» (حسبة الأطباء والتصدير والتفاصيل) بدون تعديل الحسبة أو الأسعار. يتوقف تلقائياً بعد التاريخ، أو اضغط «إيقاف».', fe_done_on: 'سُمح لـ {n} برؤية تبويب المالية', fe_done_off: 'أُوقف السماح عن {n}',
+  ERR_FIN_EXPORT_OFF: 'تبويب المالية غير مسموح لحسابك — يفعّله الأدمن عند الحاجة' });
+Object.assign(I18N.en, { fe_title: 'Finance tab access (procurement)', fe_sub: 'For chosen procurement accounts during a stock-take: they see the finance tab and export from it (view only) — with an end date or until removed', fe_none: 'No procurement accounts', fe_state: 'Status', fe_until: 'Until (optional)',
+  fe_on_until: 'Allowed until {d}', fe_on_open: 'Allowed — until removed', fe_off: 'Not allowed', fe_expired: 'Ended {d}', fe_by: 'by {b}', fe_allow: 'Allow', fe_stop: 'Stop',
+  fe_hint: 'They get the «Finance» tab (doctor billing, export, drill-downs) without editing charges or prices. It stops automatically after the date, or tap «Stop».', fe_done_on: '{n} can now see the finance tab', fe_done_off: 'Export stopped for {n}',
+  ERR_FIN_EXPORT_OFF: 'The finance tab is not enabled for your account — the admin turns it on when needed' });
+Object.assign(I18N.ar, { ew_hint: 'داخل كل طلب تظهر الأصناف اللي تنتظر المورد فقط — والتصدير يطلّعها هي بس (المرسل من نفس الطلب ما يدخل).', ew_export: 'تصدير الأصناف بانتظار المورد',
+  ew_only: 'يظهر {n} صنف بانتظار المورد من أصل {m} في الطلب', ew_all_on: 'تعرض كل أصناف الطلب', ew_show_all: 'عرض كل الأصناف', ew_show_wait: 'المنتظرة فقط',
+  ew_left: 'المتبقي', ew_supplier: 'المورد', ew_order: 'الطلبية الخارجية', ew_expected: 'الوصول المتوقع', ew_state: 'ملاحظة', ew_late: 'متأخر' });
+Object.assign(I18N.en, { ew_hint: 'Each request shows only the items waiting for the supplier — and the export lists only those (items already sent are left out).', ew_export: 'Export items awaiting supplier',
+  ew_only: '{n} of {m} items are awaiting the supplier', ew_all_on: 'Showing all items of the request', ew_show_all: 'Show all items', ew_show_wait: 'Waiting only',
+  ew_left: 'Remaining', ew_supplier: 'Supplier', ew_order: 'External order', ew_expected: 'Expected', ew_state: 'Note', ew_late: 'Late' });
+Object.assign(I18N.ar, { dlx_s1: 'المراحل الأكثر تأخراً', dlx_s2: 'المسؤولون عن التأخير', dlx_s3: 'كل التأخيرات', dlx_late_pct: 'نسبة التأخر', dlx_avg_over: 'متوسط التأخر (ساعة)', dlx_max_over: 'أطول تأخر (ساعة)' });
+Object.assign(I18N.en, { dlx_s1: 'Most delayed stages', dlx_s2: 'Who is responsible', dlx_s3: 'All delays', dlx_late_pct: 'Late %', dlx_avg_over: 'Avg overdue (h)', dlx_max_over: 'Longest overdue (h)' });
+Object.assign(I18N.ar, { pb_note: 'الطلب الشهري يُحسب في «شهر الطلب»: يُرفع مسبقاً من يوم {a} (النافذة {a}–{b}) فيُحسب للشهر التالي — مثلاً طلب 15 يناير = طلب فبراير. الطارئ مفتوح ويُحسب في شهر رفعه، ويظهر منفصلاً.',
+  dt_split: 'شهري {m} · طارئ {e}', dte_btn: 'تصدير حسبة الأطباء', dte_month: 'الشهر', dte_reqs: 'الطلبات', dte_items: 'عدد الأصناف', dte_charged_m: 'المحسوب من الشهري', dte_charged_e: 'المحسوب من الطارئ', dte_s1: 'كل الأطباء', dte_s2: 'حسب الفرع',
+  rl_send_win: 'الإرسال للفرع (الشهري)', rl_send_win_h: 'الطلب الشهري يُرفع في النافذة ({a}–{b}) ويُرسل للفرع في شهره خلال هذه الفترة (التاريخ والوقت من/إلى)، ثم يوصله السواق، والممرضة تستلم خلال «وقت الاستلام» من وصوله.',
+  rl_send_from_day: 'من يوم', rl_send_from_hour: 'من الساعة (0–23)', rl_send_to_day: 'إلى يوم', rl_send_to_hour: 'إلى الساعة (0–23)', rl_send_to_h: 'بعد هذا الموعد يُعد الإرسال متأخراً ويُنبَّه التموين',
+  rl_remind_pct: 'تنبيه قبل الموعد (%)', rl_remind_pct_h: 'يوصل المسؤول عن المرحلة تنبيه «باقي كذا» لما يبقى هذا الجزء من وقتها (0 = بدون)',
+  stc_left: '«{s}»: باقي {l}', stc_over: '«{s}»: متأخر {l}', stc_owner: 'المسؤول: {r}', stc_due: 'الموعد المستهدف: {d}', stc_yours: 'عليك',
+  stc_role_doctor: 'الطبيب', stc_role_branch: 'مدير الفرع', stc_role_procurement: 'التموين', stc_role_driver: 'السواق', stc_role_nurse: 'الممرضة',
+  sc_days: '{n} يوم', sc_hours: '{n} س', sc_mins: '{n} د' });
+Object.assign(I18N.en, { pb_note: 'Monthly requests count in their «order month»: raised in advance from day {a} (window {a}–{b}) they belong to the next month — e.g. a 15 January request is February’s. Emergency requests are open and count in the month they were raised, shown separately.',
+  dt_split: 'monthly {m} · emergency {e}', dte_btn: 'Export doctor billing', dte_month: 'Month', dte_reqs: 'Requests', dte_items: 'Items', dte_charged_m: 'Charged — monthly', dte_charged_e: 'Charged — emergency', dte_s1: 'All doctors', dte_s2: 'By branch',
+  rl_send_win: 'Send to branch (monthly)', rl_send_win_h: 'Monthly requests are raised in the window ({a}–{b}) and sent to the branch in their month within this window (date and time from/to); the driver delivers, then the nurse receives within the «receive» time from arrival.',
+  rl_send_from_day: 'From day', rl_send_from_hour: 'From hour (0–23)', rl_send_to_day: 'To day', rl_send_to_hour: 'To hour (0–23)', rl_send_to_h: 'After this the send is late and procurement is alerted',
+  rl_remind_pct: 'Alert before due (%)', rl_remind_pct_h: 'The stage owner gets a «time left» alert when this share of its time is left (0 = none)',
+  stc_left: '«{s}»: {l} left', stc_over: '«{s}»: {l} late', stc_owner: 'Owner: {r}', stc_due: 'Target: {d}', stc_yours: 'yours',
+  stc_role_doctor: 'Doctor', stc_role_branch: 'Branch manager', stc_role_procurement: 'Procurement', stc_role_driver: 'Driver', stc_role_nurse: 'Nurse',
+  sc_days: '{n}d', sc_hours: '{n}h', sc_mins: '{n}m' });
+Object.assign(I18N.ar, { dt_title: 'حسبة الأطباء — {p}', dt_sub: 'كم ماتيريال وكم مستهلك على كل طبيب من المستلم الصافي. اضغط الكمية لترى الأصناف وأرقام طلباتها، والمبلغ لترى القيم بالضبط. القاعدة: على الطبيب الماتيريال فقط إلا إذا تغيّرت حسبته.',
+  dt_material: 'الماتيريال', dt_consumable: 'المستهلك', dt_tools: 'الأدوات والأجهزة', dt_units: 'الكمية', dt_amount: 'المبلغ', dt_charged: 'المحسوب عليه', dt_reqs: '{n} طلب',
+  dt_qty_h: 'اعرض الأصناف وأرقام الطلبات', dt_val_h: 'اعرض المبالغ بالضبط', dt_qty_note: '{n} صنف · {u} قطعة صافي مستلم — اضغط رقم الطلب لفتحه', dt_val_note: 'المبلغ = الصافي المستلم (بعد المرتجع اللي استلمه التموين) × سعر الاستلام' });
+Object.assign(I18N.en, { dt_title: 'Doctor billing — {p}', dt_sub: 'How much material and consumables each doctor got (net received). Tap a quantity for the items and their request numbers, an amount for the exact values. Rule: doctors pay for material only unless their charge is changed.',
+  dt_material: 'Material', dt_consumable: 'Consumables', dt_tools: 'Tools & devices', dt_units: 'Qty', dt_amount: 'Amount', dt_charged: 'Charged', dt_reqs: '{n} request(s)',
+  dt_qty_h: 'Show the items and request numbers', dt_val_h: 'Show the exact amounts', dt_qty_note: '{n} item(s) · {u} unit(s) net received — tap a request number to open it', dt_val_note: 'Amount = net received (after returns procurement received) × receipt price' });
 Object.assign(I18N.ar, { sl_btn: 'الملصق', sl_print_one: 'اطبع ملصق الطلب', sl_box: 'ملصقات الطلبات ({n})', sl_none: 'لا توجد طلبات جاهزة للتوصيل', sl_scan: 'السواق: امسح الملصق من صفحة «النقل» — يفتح الطلب مباشرة',
   sm_btn: 'كشف السواق', sm_title: 'كشف توصيل السواق', sm_driver: 'السواق', sm_count: '{n} طلب', sm_code: 'الرقم', sm_sign: 'توقيع المستلم', sm_with_labels: 'اطبع ملصقات طلباته بعده',
   sm_print: 'طباعة', sm_note: 'طابِق رقم كل كيس مع الكشف قبل الخروج، وفي الفرع امسح الملصق وصوّر مكان التسليم.',
@@ -12088,9 +12295,16 @@ function dlyLoad() {
 ACT.dlyGo = () => { [['from', 'dlFrom'], ['to', 'dlTo'], ['type', 'dlType'], ['branch', 'dlBranch'], ['doctor', 'dlDoctor'], ['clinic', 'dlClinic'], ['nurse', 'dlNurse'], ['who', 'dlWho']].forEach(x => { const e = $('#' + x[1]); DLY[x[0]] = e ? e.value : ''; }); dlyLoad(); };
 ACT.dlyXlsx = () => {
   const rows = DLY.data ? DLY.data.rows : [];
-  const blob = xlsxBlob(t('dl_title').slice(0, 30), [t('xl_req'), t('xl_date'), t('xl_type'), t('xl_branch'), t('xl_clinic'), t('xl_doctor'), t('xl_nurse'), t('dl_stage'), t('dl_owner'), t('dl_name'), t('dl_start'), t('dl_due'), t('dl_end'), t('dl_took'), t('dl_target'), t('dl_over'), t('dl_state')],
-    rows.map(r => [r.id, fmtDateTime(r.submittedAt), t(r.type === 'طارئ' ? 'type_emergency' : 'type_monthly'), r.branch, r.clinic, r.doctor, r.nurse, dlyStageName(r.stage), dlyRoleName(r.role), r.who, dlyStamp(r.start), dlyStamp(r.due), r.live ? t('dl_live') : dlyStamp(r.end), r.hrs, r.target, r.over, t(r.live ? 'dl_live' : 'dl_done')]),
-    [18, 18, 10, 14, 22, 22, 16, 18, 14, 18, 20, 20, 20, 10, 10, 10, 12]);
+  // 3 أوراق: المراحل الأكثر تأخراً · المسؤولون (للمحاسبة) · كل تأخير بتفاصيله
+  const st = dlyStages().slice().sort((a, b) => b.late - a.late || b.avg - a.avg), who = dlyWho();
+  const blob = xlsxBook([
+    { name: t('dlx_s1'), head: [t('dl_stage'), t('dl_owner'), t('dl_measured'), t('dl_late'), t('dlx_late_pct'), t('dlx_avg_over'), t('dlx_max_over')],
+      rows: st.map(x => [dlyStageName(x.stage), dlyRoleName(x.role), x.measured, x.late, x.measured ? Math.round(x.late / x.measured * 100) + '%' : '—', x.avg, x.max]), widths: [20, 14, 10, 10, 10, 14, 14] },
+    { name: t('dlx_s2'), head: [t('dl_name'), t('dl_owner'), t('dl_count'), t('dl_sum_over'), t('dlx_avg_over'), t('dl_stage')],
+      rows: who.map(x => [x.who, dlyRoleName(x.role), x.n, x.sum, x.n ? Math.round(x.sum / x.n * 10) / 10 : 0, Object.keys(x.stages).map(k => dlyStageName(k) + ' ×' + x.stages[k]).join('، ')]), widths: [22, 14, 10, 14, 14, 40] },
+    { name: t('dlx_s3'), head: [t('xl_req'), t('xl_date'), t('xl_type'), t('xl_branch'), t('xl_clinic'), t('xl_doctor'), t('xl_nurse'), t('dl_stage'), t('dl_owner'), t('dl_name'), t('dl_start'), t('dl_due'), t('dl_end'), t('dl_took'), t('dl_target'), t('dl_over'), t('dl_state')],
+      rows: rows.map(r => [r.id, fmtDateTime(r.submittedAt), t(r.type === 'طارئ' ? 'type_emergency' : 'type_monthly'), r.branch, r.clinic, r.doctor, r.nurse, dlyStageName(r.stage), dlyRoleName(r.role), r.who, dlyStamp(r.start), dlyStamp(r.due), r.live ? t('dl_live') : dlyStamp(r.end), r.hrs, r.target, r.over, t(r.live ? 'dl_live' : 'dl_done')]),
+      widths: [18, 18, 10, 14, 22, 22, 16, 18, 14, 18, 20, 20, 20, 10, 10, 10, 12] }]);
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = 'masarx-delays-' + (DLY.from || 'all') + '_' + (DLY.to || 'all') + (DLY.type ? '-' + (DLY.type === 'طارئ' ? 'emergency' : 'monthly') : '') + '.xlsx';
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
