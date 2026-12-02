@@ -4877,6 +4877,35 @@ test('driver role is «نقل»: the old «سواق» role and its accounts are 
   assert.deepEqual(api(nur, 'getDriverBoard').tasks, []);
 });
 
+test('procurement reassigns a request to another driver with a reason: logged was X → now Y, the old driver loses it (even after pickup), the new one completes it', () => {
+  const { api, login, gas } = boot();
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const reem = login('ريم', '2222'), p = login('علي', '3333'), adm = login('المدير', '1234');
+  api(adm, 'createUser', { name: 'Nur', password: '7070', role: 'نقل' });
+  api(adm, 'createUser', { name: 'D.Khalid', password: '7171', role: 'نقل' });
+  const nur = login('Nur', '7070'), dk = login('D.Khalid', '7171');
+  const a = api(reem, 'createRequest', { doctor: 'د. سعد', type: 'طارئ', items: [{ name: 'PROPHY PASTE', qty: 2 }] }).id;
+  api(p, 'bulkUpdateStatus', [a], 'قيد التجهيز');
+  api(p, 'dispatchItems', a, ['PROPHY PASTE'], { owner: 'د. سعد', branch: 'جدة', driver: 'Nur' });
+  const key = a + '#1';
+  throwsCode(() => api(p, 'reassignShipDriver', { key, driver: 'D.Khalid', reason: '' }), 'ERR_REASON_REQUIRED');
+  throwsCode(() => api(p, 'reassignShipDriver', { key, driver: 'Nur', reason: 'نفس السواق' }), 'ERR_SAME_DRIVER');
+  throwsCode(() => api(nur, 'reassignShipDriver', { key, driver: 'D.Khalid', reason: 'x y z' }), 'ERR_FORBIDDEN');
+  api(nur, 'driverPickup', { key }); // Nur picked it up, then can't continue
+  const bx = api(p, 'reassignShipDriver', { key, driver: 'D.Khalid', reason: 'السيارة تعطلت' });
+  const load = bx.boxes[0].loads.find(l => l.key === key);
+  assert.deepEqual([load.assigned, load.pickedBy], ['D.Khalid', ''], 'now assigned to the new driver, pickup reset');
+  const h = load.history.filter(x => x.action === 'إعادة إسناد')[0];
+  assert.deepEqual([h.from, h.to, h.reason, h.by], ['Nur', 'D.Khalid', 'السيارة تعطلت', 'علي'], 'history: was Nur → now D.Khalid with the reason');
+  assert.deepEqual(api(nur, 'getDriverBoard').tasks, [], 'the old driver no longer sees it');
+  assert.deepEqual(api(dk, 'getDriverBoard').tasks.map(x => x.request), [a]);
+  throwsCode(() => api(nur, 'driverDeliver', { key, to: 'جدة', photo: PNG }), 'ERR_NOT_PICKED');
+  api(dk, 'driverPickup', { key });
+  api(dk, 'driverDeliver', { key, to: 'جدة', photo: PNG });
+  assert.ok(rows(gas, 'Comments').some(c => c.RequestID === a && /إعادة إسناد التوصيل: كان لـ Nur \(استلمها\) ← صار لـ D\.Khalid — السبب: السيارة تعطلت/.test(c.Message)), 'the request shows the reassignment and reason');
+  throwsCode(() => api(p, 'reassignShipDriver', { key, driver: 'Nur', reason: 'متأخر' }), 'ERR_BOX_DELIVERED');
+});
+
 test('transport is per request, not per box: a box holding several requests shows the driver only the request sent to him', () => {
   const { api, login, gas } = boot();
   const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';

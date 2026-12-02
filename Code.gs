@@ -85,7 +85,7 @@ const SCHEMA = {
   // عُهدة العيادة: المعيار لكل عيادة، القطع المصروفة (بالرقم التسلسلي)، وبلاغات الأدوات
   // البوكسات: بوكس ثابت لكل طبيب (أو عيادة لمستهلكات العيادة) عليه QR برمز سري؛ وسجل كل حركة بالصورة
   Boxes:        ['BoxID', 'Owner', 'Branch', 'Token', 'Location', 'Status', 'Loads', 'Destination', 'LoadedAt', 'UpdatedAt', 'UpdatedBy', 'Photo', 'Notes', 'Driver', 'PickedBy', 'PickedAt'],
-  BoxMoves:     ['Timestamp', 'BoxID', 'Owner', 'From', 'To', 'Action', 'By', 'Photo', 'RequestID', 'Batch', 'ClientKey', 'Driver', 'Spot'], // Driver: السواق المسند للشحنة · Spot: مكان التسليم بالضبط
+  BoxMoves:     ['Timestamp', 'BoxID', 'Owner', 'From', 'To', 'Action', 'By', 'Photo', 'RequestID', 'Batch', 'ClientKey', 'Driver', 'Spot', 'Note'], // Note: سبب إعادة الإسناد · Driver: السواق المسند للشحنة · Spot: مكان التسليم بالضبط
   ClinicStandards: ['Clinic', 'Item', 'StandardQty', 'UpdatedBy', 'UpdatedAt'],
   // Doctor: الطبيب المصروفة عليه العهدة (فارغ = على العيادة) · RequestID: «REQ-…#الشحنة» إن صُرفت من طلب طبيب
   Assets:       ['AssetID', 'Item', 'Serial', 'Clinic', 'Branch', 'Qty', 'Status', 'IssuedAt', 'IssuedBy', 'Cost', 'TicketID', 'Notes', 'UpdatedAt', 'UpdatedBy', 'Doctor', 'RequestID'],
@@ -851,6 +851,7 @@ const API_ = {
   getDriverBoard:            { screens: ['driver'], fn: getDriverBoard_ },
   driverPickup:              { screens: ['driver'], fn: driverPickup_ },
   driverDeliver:             { screens: ['driver'], fn: driverDeliver_ },
+  reassignShipDriver:        { screens: ['procurement'], fn: reassignShipDriver_ },
   saveDrivers:               { screens: ['procurement'], fn: saveDrivers_ },
   addBox:                    { screens: ['procurement'], fn: addBox_ },
   backfillBoxes:             { screens: ['procurement'], fn: backfillBoxes_ },
@@ -1650,9 +1651,24 @@ function ensureDriverRole_() {
  * مهام النقل لكل شحنة (طلب#شحنة) — البوكس داخلي للتموين فقط، السواق يرى الطلب نفسه:
  * المحمّلة في بوكس، لم تصل الفرع، ولم تُستلم، والطلب غير ملغي/مستلم. السواق المسند = المختار عند الإرسال (أو توزيع البوكس من التموين)
  */
+const SHIP_REASSIGN_ = 'إعادة إسناد';
+/** السواق المسند لكل شحنة (آخر توزيع أو إعادة إسناد) + سجل الإسناد بالترتيب: { key: { driver, history:[{at,by,from,to,reason}] } } */
+function shipAssignIndex_() {
+  if (MEMO_.sasg) return MEMO_.sasg;
+  const out = {};
+  read_('BoxMoves').rows.forEach(function (m) {
+    const a = str_(m.Action);
+    if (!str_(m.RequestID) || (a !== 'توزيع على السواق' && a !== SHIP_REASSIGN_)) return;
+    if (a === 'توزيع على السواق' && !str_(m.Driver)) return;
+    const k = str_(m.RequestID) + '#' + Number(m.Batch), x = out[k] || (out[k] = { driver: '', history: [] });
+    x.history.push({ at: m.Timestamp, by: str_(m.By).split(' ← ')[0], from: x.driver, to: str_(m.Driver), reason: str_(m.Note), action: a });
+    x.driver = str_(m.Driver);
+  });
+  return (MEMO_.sasg = out);
+}
 function shipTasks_() {
-  const dl = deliveriesIndex_(), pk = pickupsIndex_(), asg = {};
-  read_('BoxMoves').rows.forEach(function (m) { if (str_(m.Action) === 'توزيع على السواق' && str_(m.RequestID) && str_(m.Driver)) asg[str_(m.RequestID) + '#' + Number(m.Batch)] = str_(m.Driver); });
+  const dl = deliveriesIndex_(), pk = pickupsIndex_(), ai = shipAssignIndex_(), asg = {};
+  Object.keys(ai).forEach(function (k) { if (ai[k].history.length) asg[k] = ai[k].driver; });
   const reqs = {};
   read_('Requests').rows.forEach(function (r) { reqs[str_(r.RequestID)] = r; });
   const out = [], seen = {};
@@ -1666,7 +1682,8 @@ function shipTasks_() {
       seen[key] = true;
       const p = pk[key];
       out.push({ key: key, request: id, batch: batch, box: b.id, owner: b.owner, destination: b.destination || reqBranch_(r) || b.branch, clinic: str_(r.Clinic), nurse: str_(r.Nurse),
-        type: str_(r.Type), assigned: asg[key] || b.driver || '', pickedBy: p ? p.by : '', pickedAt: p ? p.at : '', loadedAt: b.loadedAt });
+        type: str_(r.Type), assigned: key in asg ? asg[key] : b.driver || '', pickedBy: p ? p.by : '', pickedAt: p ? p.at : '', loadedAt: b.loadedAt,
+        history: ai[key] ? ai[key].history : [] });
     });
   });
   return out;
@@ -1830,10 +1847,44 @@ function assignBoxDriver_(user, boxId, name) {
     if (name === b.driver) return;
     setMany_(t, [{ row: row, obj: { Driver: name, UpdatedAt: new Date(), UpdatedBy: user.name } }]);
     addBoxMove_(row, b.location, b.destination || b.location, name ? 'توزيع على السواق' : 'إلغاء التوزيع', user.name + (name ? ' ← ' + name : ''), '', '', '');
+    // الطلبات المحمّلة فيه تتبع السواق الجديد (ولو كان لها إسناد سابق)
+    b.loads.forEach(function (k) { addBoxMove_(row, b.location, b.destination || b.location, SHIP_REASSIGN_, user.name, '', k.split('#')[0], Number(k.split('#')[1]) || 0, '', { Driver: name, Note: 'تغيير سواق البوكس' }); });
     if (name && driverNames_().indexOf(name) === -1) writeDrivers_(driverNamesSaved_().concat([name]), user);
   });
   return true;
 }
+/**
+ * التموين يعيد إسناد طلب (شحنة) لسواق آخر — السبب إلزامي، ويُسجَّل: كان لفلان ← صار لفلان.
+ * لو كان السواق الأول استلمها، الجديد يستلمها من جديد (والأول تختفي من صفحته).
+ */
+function reassignShipDriver_(user, p) {
+  p = p || {};
+  const key = str_(p.key), to = clean_(p.driver, 60), reason = clean_(p.reason, 300);
+  if (!key || !to) throw new Error('ERR_REQUIRED');
+  if (reason.length < 3) throw new Error('ERR_REASON_REQUIRED');
+  const out = withLock_(function () {
+    resetMemo_();
+    const x = driverTask_(key), from = x.pickedBy || x.assigned || '';
+    if (to === from) throw new Error('ERR_SAME_DRIVER');
+    tableWithCols_('BoxMoves');
+    const row = read_('Boxes').rows.filter(function (r) { return str_(r.BoxID) === x.box; })[0];
+    if (!row) throw new Error('ERR_NOT_FOUND');
+    addBoxMove_(row, BOX_HOME, x.destination, SHIP_REASSIGN_, user.name, '', x.request, x.batch, '', { Driver: to, Note: reason });
+    const msg = '🚚 إعادة إسناد التوصيل' + (x.batch > 1 ? ' (الشحنة ' + x.batch + ')' : '') + ': ' + (from ? 'كان لـ ' + from + (x.pickedBy ? ' (استلمها)' : '') + ' ← ' : '') + 'صار لـ ' + to + ' — السبب: ' + reason;
+    append_('Comments', { Timestamp: new Date(), RequestID: x.request, Author: user.name, Role: user.role, Message: msg });
+    logAction_(x.request, msg, user.name);
+    if (driverNames_().indexOf(to) === -1) writeDrivers_(driverNamesSaved_().concat([to]), user);
+    return { from: from, request: x.request, destination: x.destination };
+  });
+  try {
+    nk_('shipped');
+    notifyUser_(to, 'طلب أُسند لك للتوصيل - ' + out.request, 'أُسند لك توصيل الطلب ' + out.request + ' إلى فرع ' + out.destination + '\nالسبب: ' + reason);
+    if (out.from) notifyUser_(out.from, 'أُعيد إسناد طلب - ' + out.request, 'الطلب ' + out.request + ' أُسند إلى ' + to + ' — السبب: ' + reason);
+  } catch (e) { /* الإشعار اختياري */ }
+  resetMemo_();
+  return getBoxes_(user);
+}
+
 /** صفحة السواق (رابط الشحنات): «استلمت الطلبية» باسمه ← البوكس «مع السواق» */
 function boxPickup_(p) {
   p = p || {};
@@ -1885,12 +1936,17 @@ function boxPickup_(p) {
 }
 /** شاشة التموين: كل البوكسات + آخر حركة + رابط الـ QR لكل بوكس + رابط الشحنات (السواق) */
 function getBoxes_(user) {
+  const tasks = {};
+  shipTasks_().forEach(function (x) { tasks[x.key] = x; });
   const moves = {};
   read_('BoxMoves').rows.forEach(function (m) { const id = str_(m.BoxID); if (id) (moves[id] = moves[id] || []).push(m); });
   const list = read_('Boxes').rows.filter(function (r) { return str_(r.BoxID); }).map(function (r) {
     const b = mapBox_(r);
     b.k = str_(r.Token);
-    b.loads = loadsInfo_(b.loads);
+    b.loads = loadsInfo_(b.loads).map(function (l) {
+      const x = tasks[l.request + '#' + l.batch];
+      return x ? Object.assign(l, { key: x.key, assigned: x.assigned, pickedBy: x.pickedBy, pickedAt: x.pickedAt, history: x.history }) : l;
+    });
     b.history = (moves[b.id] || []).slice(-8).reverse().map(function (m) {
       return { time: m.Timestamp, from: str_(m.From), to: str_(m.To), action: str_(m.Action), by: str_(m.By), photo: str_(m.Photo), request: str_(m.RequestID), batch: str_(m.Batch) };
     });
@@ -2010,8 +2066,12 @@ function pickupsIndex_() {
   if (MEMO_.pku) return MEMO_.pku;
   const out = {};
   read_('BoxMoves').rows.forEach(function (m) {
-    if (str_(m.Action) !== 'استلام السواق' || !str_(m.RequestID)) return;
-    out[str_(m.RequestID) + '#' + Number(m.Batch)] = { at: m.Timestamp, by: str_(m.By) };
+    if (!str_(m.RequestID)) return;
+    const k = str_(m.RequestID) + '#' + Number(m.Batch);
+    // إعادة الإسناد بعد الاستلام: السواق الجديد يستلمها من جديد
+    if (str_(m.Action) === SHIP_REASSIGN_) { delete out[k]; return; }
+    if (str_(m.Action) !== 'استلام السواق') return;
+    out[k] = { at: m.Timestamp, by: str_(m.By) };
   });
   return (MEMO_.pku = out);
 }
