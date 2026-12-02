@@ -1484,7 +1484,7 @@ function navItems() {
  */
 const NAV_GROUPS = [
   { k: 'nav_g_follow', icon: 'clock', members: ['overview', 'monitor', 'doctorslive'] },
-  { k: 'nav_g_reports', icon: 'file', members: ['reports', 'docitems', 'finance'] },
+  { k: 'nav_g_reports', icon: 'file', members: ['reports', 'docitems'] }, // المالية تبويب مستقل ظاهر (للأدمن والمالية) — لا تُدفن داخل التقارير
   { k: 'nav_g_quality', icon: 'alert', members: ['complaints', 'surveys', 'nursevoice'], lead: 'complaints' },
   { k: 'nav_g_custody', icon: 'tool', members: ['assetsdash', 'assets', 'maint'] },
   { k: 'nav_g_items', icon: 'tag', members: ['catalog', 'freeitems'] },
@@ -3924,7 +3924,14 @@ function runBulk(target, rows, boxes) {
   toast(t('bulk_done', { n: ids.length }));
   call('bulkUpdateStatus', ids, target, boxes || {}).then(res => {
     if (boxes) BX.data = null;
-    const sk = res.skipped || [];
+    let sk = res.skipped || [];
+    const needExt = sk.filter(x => x.reason === 'ERR_NEED_EXT_ORDER');
+    if (needExt.length) {
+      prev.forEach(([r, st]) => { if (needExt.some(x => x.id === r.id)) r.status = st; });
+      renderProcList(false);
+      openExtQuick({ requestId: needExt[0].id, setRequest: true, more: needExt.slice(1).map(x => x.id) });
+      sk = sk.filter(x => x.reason !== 'ERR_NEED_EXT_ORDER');
+    }
     if (sk.length) {
       prev.forEach(([r, st]) => { if (sk.some(x => x.id === r.id)) r.status = st; });
       renderProcList(false);
@@ -4005,13 +4012,74 @@ function askReason(title, sub, cb) {
   });
   return m;
 }
+/*
+ * «بانتظار المندوب» ما تنحط إلا بطلبية خارجية مكتملة: المورد + الجوال + الأصناف + الموعد المتوقع.
+ * لو ضغطوها بدونها: رسالة + هذي النافذة تنفتح مباشرة، وبعد الحفظ تتحدث الحالة تلقائياً.
+ * o = { requestId, items: [أسماء] (فارغ = كل المتبقي), setRequest: حالة الطلب كله، more: طلبات أخرى بعده }
+ */
+function openExtQuick(o) {
+  const id = o.requestId;
+  const m = openModal({ title: esc(t('eq_title')) + ' · <span class="mono">' + esc(id) + '</span>', icon: 'cart', size: 'lg',
+    body: '<div class="alert warning"><span class="alert-ic">' + icon('alert') + '</span><span>' + esc(t('eq_need')) + '</span></div>' +
+      '<div id="eqItems" style="margin-top:10px">' + skeletonList(2) + '</div>' +
+      '<div class="form-grid" style="margin-top:12px">' +
+        '<div class="field"><label for="eqTarget">' + esc(t('eo_to_order')) + '</label><select class="select" id="eqTarget"><option value="">' + esc(t('eo_new_order')) + '</option></select></div>' +
+        '<div class="field eq-new"><label for="eqSup">' + esc(t('eo_supplier')) + ' *</label><input class="input" id="eqSup" list="eqSups" maxlength="120"><datalist id="eqSups"></datalist></div>' +
+        '<div class="field eq-new"><label for="eqCon">' + esc(t('eq_phone')) + ' *</label><input class="input" id="eqCon" inputmode="tel" maxlength="40" dir="ltr" placeholder="05xxxxxxxx"></div>' +
+        '<div class="field"><label for="eqExp">' + esc(t('eo_expected_lbl')) + ' *</label><input class="input" type="date" id="eqExp" min="' + ymdOf(new Date()) + '"></div>' +
+        '<div class="field eq-new" style="grid-column:1/-1"><label for="eqNotes">' + esc(t('eo_notes')) + '</label><input class="input" id="eqNotes" maxlength="300"></div></div>' +
+      '<div class="field-error hidden" id="eqErr">' + icon('alert', 'i-sm') + '<span></span></div>',
+    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="eqOk" disabled>' + icon('check', 'i-sm') + esc(t('eq_save')) + '</button>' });
+  const err = $('#eqErr', m.el), fail = msg => { err.querySelector('span').textContent = msg; err.classList.remove('hidden'); };
+  let orders = [];
+  Promise.all([EO.data ? Promise.resolve(EO.data) : call('getExtOrders').then(d => (EO.data = d)), call('getRequestItemsFull', id)]).then(res => {
+    orders = (res[0].orders || []).filter(x => x.status === EO_ST.DRAFT || x.status === EO_ST.SENT);
+    $('#eqTarget', m.el).innerHTML = '<option value="">' + esc(t('eo_new_order')) + '</option>' + orders.map(x => '<option value="' + esc(x.id) + '">' + esc(x.supplier + ' · ' + x.id + (x.expected ? ' · ' + fmtDate(x.expected) : '')) + '</option>').join('');
+    $('#eqSups', m.el).innerHTML = (res[0].suppliers || []).map(x => '<option value="' + esc(x) + '">').join('');
+    const want = o.items && o.items.length ? o.items : null;
+    const items = (res[1].items || []).filter(it => !it.rejected && !it.replaced && (it.remainingQty || 0) > 0);
+    if (!items.length) { $('#eqItems', m.el).innerHTML = emptyState('checkc', t('eq_none_left')); return; }
+    $('#eqItems', m.el).innerHTML = '<div class="table-wrap"><table class="table"><thead><tr><th></th><th>' + esc(t('items')) + '</th><th class="num">' + esc(t('ship_remaining')) + '</th><th>' + esc(t('eo_qty_order')) + '</th></tr></thead><tbody>' +
+      items.map(it => '<tr><td><input type="checkbox" class="check eq-pick" value="' + esc(it.item) + '"' + (!want || want.indexOf(it.item) !== -1 ? ' checked' : '') + '></td><td><b>' + esc(it.item) + '</b></td><td class="num">' + fmtNum(it.remainingQty, 0) + '</td>' +
+        '<td><input class="input eq-q" type="number" inputmode="numeric" min="1" step="1" value="' + Math.max(1, it.remainingQty) + '" style="max-width:100px"></td></tr>').join('') + '</tbody></table></div>';
+    $('#eqOk', m.el).disabled = false;
+  }).catch(e => { $('#eqItems', m.el).innerHTML = emptyState('alert', errMsg(e)); });
+  $('#eqTarget', m.el).addEventListener('change', e => {
+    const x = orders.find(z => z.id === e.target.value);
+    $$('.eq-new', m.el).forEach(f => f.classList.toggle('hidden', !!x && !!x.contact));
+    if (x && x.expected) $('#eqExp', m.el).value = x.expected;
+  });
+  $('#eqOk', m.el).addEventListener('click', e => {
+    const picked = $$('.eq-pick', m.el).filter(c => c.checked).map(c => ({ item: c.value, qty: Number($('.eq-q', c.closest('tr')).value) }));
+    if (!picked.length) return fail(t('eo_need_items'));
+    if (picked.some(i => !(Number.isInteger(i.qty) && i.qty >= 1))) return fail(t('ERR_BAD_QTY'));
+    const target = $('#eqTarget', m.el).value, ex = orders.find(z => z.id === target);
+    const sup = $('#eqSup', m.el).value.trim(), con = $('#eqCon', m.el).value.trim(), exp = $('#eqExp', m.el).value;
+    if (!target && !sup) return fail(t('ERR_SUPPLIER_REQUIRED'));
+    if ((!ex || !ex.contact) && con.replace(/\D/g, '').length < 7) return fail(t('ERR_CONTACT_REQUIRED'));
+    if (!exp && !(ex && ex.expected)) return fail(t('ERR_EXPECTED_DATE'));
+    const b = e.currentTarget; busy(b, true);
+    call('extOrderQuick', { requestId: id, items: picked, orderId: target, supplier: sup, contact: con, expected: exp, notes: $('#eqNotes', m.el).value.trim(), setRequest: !!o.setRequest }).then(res => {
+      closeModal(m); EO.data = res.orders;
+      toast(t('eq_done', { n: picked.length }), 'success', 6000);
+      if (S.proc.items[id]) loadProcItems(id, true);
+      loadProc(true); loadAlerts();
+      if (o.more && o.more.length) setTimeout(() => openExtQuick({ requestId: o.more[0], setRequest: true, more: o.more.slice(1) }), 400);
+    }).catch(er => { busy(b, false); fail(errMsg(er)); });
+  });
+  return m;
+}
 function applyItemStatus(id, items, status, reason, onFail) {
   return call('setItemsStatus', id, items, status, reason || '').then(data => {
     S.proc.items[id] = data;
     const r = S.proc.list.find(x => x.id === id); if (r && data.request) r.status = data.request.status;
     const exp = document.getElementById('exp-' + id); if (exp && r) { exp.innerHTML = procItemsHtml(r); animateBars(exp); syncDispatchBtn(exp); }
     toast(t('item_st_saved', { n: items.length }), 'success'); loadProc(true);
-  }).catch(e => { if (onFail) onFail(e); else toast(errMsg(e), 'error'); throw e; });
+  }).catch(e => {
+    // «بانتظار المندوب» بدون طلبية خارجية مكتملة: تنفتح نافذة تسجيلها مباشرة
+    if (errCode(e) === 'ERR_NEED_EXT_ORDER') { const miss = ((/items=([^;\n]+)/.exec(String(e.message)) || [])[1] || '').split('|').filter(Boolean).map(x => { try { return decodeURIComponent(x); } catch (_) { return x; } }); openExtQuick({ requestId: id, items: miss.length ? miss : items }); throw e; }
+    if (onFail) onFail(e); else toast(errMsg(e), 'error'); throw e;
+  });
 }
 function itemStatusChange(id, items, status, wasList, restore) {
   const back = wasList.some(w => ITEM_ST.indexOf(status) < ITEM_ST.indexOf(w));
@@ -11853,6 +11921,12 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { eq_title: 'تسجيل الطلبية الخارجية', eq_need: 'لا يمكن وضع «بانتظار المندوب» قبل تسجيل الطلبية الخارجية كاملة: اسم المورد، رقم جواله، الأصناف المطلوبة منه، والموعد المتوقع. سجّلها هنا وتتحدث الحالة تلقائياً.',
+  eq_phone: 'جوال المورد / المندوب', eq_save: 'تسجيل الطلبية وتحديث الحالة', eq_done: 'سُجّلت الطلبية الخارجية وصارت {n} صنف «بانتظار المندوب»', eq_none_left: 'لا يوجد متبقٍ في هذا الطلب',
+  ERR_NEED_EXT_ORDER: 'سجّل الطلبية الخارجية أولاً (المورد، الجوال، الأصناف، الموعد)', ERR_CONTACT_REQUIRED: 'اكتب رقم جوال المورد' });
+Object.assign(I18N.en, { eq_title: 'Record the external order', eq_need: '«Awaiting supplier» can only be set after the external order is recorded in full: supplier name, phone, the items ordered and the expected date. Record it here and the status updates automatically.',
+  eq_phone: 'Supplier / rep phone', eq_save: 'Record the order and update the status', eq_done: 'External order recorded — {n} item(s) now «Awaiting supplier»', eq_none_left: 'Nothing left in this request',
+  ERR_NEED_EXT_ORDER: 'Record the external order first (supplier, phone, items, date)', ERR_CONTACT_REQUIRED: 'Enter the supplier’s phone number' });
 Object.assign(I18N.ar, { stg_latemonthly: 'شهري متأخر', lo_tag: 'شهري متأخر', lo_hint: 'طلب شهري انرفع برا نافذة الطلب الشهري المحددة في قواعد الطلبات' });
 Object.assign(I18N.en, { stg_latemonthly: 'Late monthly', lo_tag: 'Late monthly', lo_hint: 'Monthly request raised outside the monthly window set in the request rules' });
 Object.assign(I18N.ar, { om_sub_date: 'تاريخ الرفع', om_tag: 'طلب {m}', om_hint: 'طلب شهري رُفع في نافذة الشهر السابق — يُحسب لشهر صرفه' });
