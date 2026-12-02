@@ -2543,6 +2543,18 @@ test('order month: a monthly request raised in the window (15 Jan) is February�
   assert.ok(rows(gas, 'Settings').some(r => r.Key === 'FinExportGrants'));
 });
 
+test('late monthly: a monthly request raised outside the window (15–20) is flagged late; inside the window and emergencies are not', () => {
+  const { api, login, gas, ctx } = boot();
+  const n = login('سارة', '1111'), p = login('علي', '3333');
+  const mk = (type, at) => { const id = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type, items: [{ name: 'PROPHY PASTE', qty: 1 + Math.floor(Math.random() * 50) }] }).id;
+    const t = gas.ss.getSheetByName('Requests'), H = t._data[0]; t._data.find(r => r[0] === id)[H.indexOf('SubmittedAt')] = new Date(at); ctx.onEdit({ range: { getSheet: () => t } }); return id; };
+  const inWin = mk('شهري', '2027-01-16T08:00:00Z'), after = mk('شهري', '2027-01-22T08:00:00Z'), before = mk('شهري', '2027-02-03T08:00:00Z'), em = mk('طارئ', '2027-01-22T08:00:00Z');
+  const by = Object.fromEntries(api(p, 'getRequests', {}).map(r => [r.id, r]));
+  assert.deepEqual([by[inWin].lateOrder, by[after].lateOrder, by[before].lateOrder, by[em].lateOrder], [false, true, true, false]);
+  assert.deepEqual([by[inWin].orderMonth, by[after].orderMonth, by[before].orderMonth], ['2027-02', '2027-02', '2027-02'], 'late ones still belong to February');
+  assert.deepEqual(api(p, 'getRequests', { month: '2027-02' }).map(r => r.id).sort(), [inWin, after, before].sort(), 'the month filter uses the order month');
+});
+
 test('send-to-branch window for monthly requests (date and time from/to) + countdown on the request + an alert before the target', () => {
   const { api, login, gas, ctx } = boot();
   const n = login('سارة', '1111'), p = login('علي', '3333'), adm = login('المدير', '1234');

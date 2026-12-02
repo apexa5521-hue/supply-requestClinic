@@ -922,7 +922,7 @@ function trTag(r) {
   return r && r.transferredFrom ? '<span class="tag transferred" title="' + esc(t('tr_tag_hint', { from: r.transferredFrom, to: r.nurse || '', by: r.transferredBy || '', d: r.transferredAt ? fmtDateTime(r.transferredAt) : '' })) + '">' +
     icon('refresh') + esc(t('tr_tag', { from: r.transferredFrom })) + '</span>' : '';
 }
-function bdTag(r) { return bdTag0(r) + trTag(r) + omInline(r); }
+function bdTag(r) { return bdTag0(r) + trTag(r) + omInline(r) + (r && r.lateOrder ? ' <span class="tag late" title="' + esc(t('lo_hint')) + '">' + icon('clock') + esc(t('lo_tag')) + '</span>' : ''); }
 /* على بطاقة الطلب: «طلب ديسمبر» للشهري المرفوع مسبقاً في نافذة الشهر السابق */
 function omInline(r) {
   const om = r && r.orderMonth, sub = r ? String(ymdOf(r.submittedAt || r.date) || '').slice(0, 7) : '';
@@ -3321,7 +3321,8 @@ function procStage(r) {
   return 'ready';
 }
 const PROC_GROUPS = [{ id: 'all', k: 'grp_all' }, { id: 'nurseissues', k: 'stg_nurseissues', tone: 'var(--t-orange)', test: r => procStage(r) === 'nurseissues' },
-  { id: 'extwait', k: 'stg_extwait', tone: 'var(--t-orange)', test: r => !!r.extWait }].concat([
+  { id: 'extwait', k: 'stg_extwait', tone: 'var(--t-orange)', test: r => !!r.extWait },
+  { id: 'latemonthly', k: 'stg_latemonthly', tone: 'var(--t-red)', test: r => !!r.lateOrder && ['received', 'cancelled', 'rejected'].indexOf(procStage(r)) === -1 }].concat([
   ['review', 'var(--t-violet)'], ['ready', 'var(--t-teal)'], ['clinic', 'var(--t-blue)'], ['prep', 'var(--t-amber)'], ['partial', 'var(--t-orange)'],
   ['shipping', 'var(--t-indigo)'], ['arrived', ARRIVED_TONE], ['received', 'var(--t-green)'], ['rejected', 'var(--t-red)'], ['cancelled', 'var(--t-gray)']
 ].map(x => ({ id: x[0], k: 'stg_' + x[0], tone: x[1], test: r => procStage(r) === x[0] })));
@@ -6427,8 +6428,8 @@ ACT.dashStatus = el => {
     $('#dsXl', m.el).addEventListener('click', () => {
       const rows = pick();
       if (stage === 'partial') return partialRemXlsx(rows, month, f);
-      const head = [t('xl_req'), t('xl_date'), t('stage'), t('xl_status'), t('ds_dep'), t('xl_type'), t('xl_branch'), t('xl_clinic'), t('xl_doctor'), t('xl_nurse'), t('items'), t('ds_units'), t('ds_sent'), t('ds_left')];
-      const data = rows.map(r => [r.id, ymdOf(r.submittedAt || r.date), t('stg_' + stage), statusLabel(r.status), depOf(r), t(r.type === 'طارئ' ? 'type_emergency' : 'type_monthly'), r.branch || '', r.clinic || '', docLabel(r), r.nurse || '',
+      const head = [t('xl_req'), t('om_sub_date'), t('stage'), t('xl_status'), t('ds_dep'), t('xl_type'), t('xl_branch'), t('xl_clinic'), t('xl_doctor'), t('xl_nurse'), t('items'), t('ds_units'), t('ds_sent'), t('ds_left')];
+      const data = rows.map(r => [r.id, ymdOf(r.submittedAt || r.date), t('stg_' + stage), statusLabel(r.status), depOf(r), t(r.type === 'طارئ' ? 'type_emergency' : 'type_monthly') + (r.lateOrder ? ' — ' + t('lo_tag') : '') + (r.orderMonth && r.type !== 'طارئ' ? ' (' + t('om_tag', { m: monthLabel(r.orderMonth) }) + ')' : ''), r.branch || '', r.clinic || '', docLabel(r), r.nurse || '',
         r.itemCount || 0, r.totalQty || 0, r.sentQty || 0, r.remainingQty || 0]);
       const blob = xlsxBlob(t('stg_' + stage).slice(0, 30), head, data, [20, 12, 26, 22, 10, 10, 14, 22, 22, 18, 8, 10, 10, 10]);
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
@@ -11852,6 +11853,8 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { stg_latemonthly: 'شهري متأخر', lo_tag: 'شهري متأخر', lo_hint: 'طلب شهري انرفع برا نافذة الطلب الشهري المحددة في قواعد الطلبات' });
+Object.assign(I18N.en, { stg_latemonthly: 'Late monthly', lo_tag: 'Late monthly', lo_hint: 'Monthly request raised outside the monthly window set in the request rules' });
 Object.assign(I18N.ar, { om_sub_date: 'تاريخ الرفع', om_tag: 'طلب {m}', om_hint: 'طلب شهري رُفع في نافذة الشهر السابق — يُحسب لشهر صرفه' });
 Object.assign(I18N.en, { om_sub_date: 'Raised on', om_tag: '{m} order', om_hint: 'Monthly request raised in the previous month’s window — counts for its dispatch month' });
 Object.assign(I18N.ar, { fe_title: 'سماح رؤية تبويب المالية (التموين)', fe_sub: 'لحسابات تموين محددة وقت الجرد: يرون تبويب المالية ويصدّرون منه (اطلاع فقط بدون تعديل) — بتاريخ انتهاء أو حتى تشيله', fe_none: 'لا توجد حسابات تموين', fe_state: 'الحالة', fe_until: 'حتى تاريخ (اختياري)',

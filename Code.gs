@@ -2918,7 +2918,7 @@ function mapRequest_(r) {
     signature: str_(r.SignatureURL), receiptUrl: str_(r.ReceiptURL),
     rejectionReason: str_(r.RejectionReason),
     cancelReason: str_(r.CancelReason), cancelledAt: r.CancelledAt, cancelledBy: str_(r.CancelledBy), duplicateOf: str_(r.DuplicateOf),
-    backdated: isBackdated_(r), exempt: isYes_(r.Exempt), orderMonth: orderMonthOf_(r.Type, r.SubmittedAt || r.Date),
+    backdated: isBackdated_(r), exempt: isYes_(r.Exempt), orderMonth: orderMonthOf_(r.Type, r.SubmittedAt || r.Date), lateOrder: lateMonthly_(r),
     transferredFrom: str_(r.TransferredFrom), transferredAt: r.TransferredAt || '', transferredBy: str_(r.TransferredBy)
   };
 }
@@ -3184,6 +3184,13 @@ function orderMonthOf_(type, subAt) {
   let y = Number(ymd.slice(0, 4)), m = Number(ymd.slice(5, 7));
   if (Number(ymd.slice(8, 10)) >= orderRules_().winStart) { m++; if (m > 12) { m = 1; y++; } }
   return y + '-' + ('0' + m).slice(-2);
+}
+/** طلب شهري مرفوع برا نافذة الطلب (مثلاً قبل 15 أو بعد 20) = «شهري متأخر» — الأثر الرجعي والطارئ لا يُعلَّمان */
+function lateMonthly_(r) {
+  if (isEmergencyType_(r.Type) || isBackdated_(r)) return false;
+  const ms = toMs_(r.SubmittedAt || r.Date); if (!ms) return false;
+  const d = Number(riyadh_(ms).slice(8, 10)), R = orderRules_();
+  return d < R.winStart || d > R.winEnd;
 }
 /** لحظة الطلب في فلتر الفترة: الشهري = أول يوم من شهر الطلب، الطارئ = وقت رفعه */
 function periodMs_(r) {
