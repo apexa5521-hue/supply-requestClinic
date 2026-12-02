@@ -4077,7 +4077,7 @@ function applyItemStatus(id, items, status, reason, onFail) {
     toast(t('item_st_saved', { n: items.length }), 'success'); loadProc(true);
   }).catch(e => {
     // «بانتظار المندوب» بدون طلبية خارجية مكتملة: تنفتح نافذة تسجيلها مباشرة
-    if (errCode(e) === 'ERR_NEED_EXT_ORDER') { const miss = ((/items=([^;\n]+)/.exec(String(e.message)) || [])[1] || '').split('|').filter(Boolean); openExtQuick({ requestId: id, items: miss.length ? miss : items }); throw e; }
+    if (errCode(e) === 'ERR_NEED_EXT_ORDER') { const miss = ((/items=([^;\n]+)/.exec(String(e.message)) || [])[1] || '').split('|').filter(Boolean).map(x => { try { return decodeURIComponent(x); } catch (_) { return x; } }); openExtQuick({ requestId: id, items: miss.length ? miss : items }); throw e; }
     if (onFail) onFail(e); else toast(errMsg(e), 'error'); throw e;
   });
 }

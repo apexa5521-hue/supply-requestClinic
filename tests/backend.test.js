@@ -1233,7 +1233,7 @@ test('item statuses inside a request + undo a wrong shipment / status step with 
   let full = api(p, 'setItemsStatus', id, ['PROPHY PASTE', 'DENTAL FLOSS'], 'قيد التجهيز');
   assert.equal(full.request.status, 'قيد التجهيز', 'working on items starts the request prep');
   // «بانتظار المندوب» بدون طلبية خارجية مكتملة: مرفوض — ويرجع الأصناف الناقصة لتفتح نافذة الطلبية
-  throwsCode(() => api(p, 'setItemsStatus', id, ['DENTAL FLOSS'], 'بانتظار المندوب'), 'ERR_NEED_EXT_ORDER:req=' + id + ';items=DENTAL FLOSS');
+  throwsCode(() => api(p, 'setItemsStatus', id, ['DENTAL FLOSS'], 'بانتظار المندوب'), 'ERR_NEED_EXT_ORDER:req=' + id + ';items=DENTAL%20FLOSS');
   const exp = new Date(Date.now() + 3 * 864e5 + 3 * 36e5).toISOString().slice(0, 10);
   throwsCode(() => api(p, 'extOrderQuick', { requestId: id, items: [{ item: 'DENTAL FLOSS', qty: 3 }], supplier: 'مؤسسة النهدي', contact: '', expected: exp }), 'ERR_CONTACT_REQUIRED');
   throwsCode(() => api(p, 'extOrderQuick', { requestId: id, items: [{ item: 'DENTAL FLOSS', qty: 3 }], supplier: 'مؤسسة النهدي', contact: '0500000000', expected: '' }), 'ERR_EXPECTED_DATE');

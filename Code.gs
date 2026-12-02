@@ -5354,7 +5354,7 @@ function setItemsStatus_(user, requestId, items, status, reason) {
   if (!items.length) throw new Error('ERR_NO_ITEMS');
   if (status === ST.VENDOR_WAIT && !EXT_BYPASS_) {
     const cov = extCovered_(requestId), miss = items.filter(function (n) { return !cov[n]; });
-    if (miss.length) throw new Error('ERR_NEED_EXT_ORDER:req=' + str_(requestId) + ';items=' + miss.join('|'));
+    if (miss.length) throw new Error('ERR_NEED_EXT_ORDER:req=' + str_(requestId) + ';items=' + miss.map(encodeURIComponent).join('|'));
   }
   withLock_(function () {
     resetMemo_();
