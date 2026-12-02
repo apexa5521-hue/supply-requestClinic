@@ -1486,6 +1486,9 @@ function log(msg) { console.log('  ✔ ' + msg); }
   expect(await page.evaluate(() => { const d = __gas.dump('Doctors'); const h = d[0]; return d.find(x => x[0] === 'د. نورة')[h.indexOf('ChargeTypes')]; }) === 'مستهلك', 'stored in the Doctors sheet');
   await page.selectOption('#fnCharges .ch-sel[data-doc="د. نورة"]', 'all');
   await shot(page, 'finance-doctor-charges');
+  // الحسبة الافتراضية صارت الماتيريال فقط: نحدّث الصفحة بعد جعل حسبة الطبيب «الكل» ليظهر صرفه حسب الفرع
+  await page.evaluate(() => { const d = __gas.dump('Doctors'); return d.length; });
+  await openView(page, 'finance');
   // صرف كل طبيب حسب الفرع + الإجمالي، مع تصدير
   await page.waitForSelector('#fnDocBranch .db-table');
   expect(await page.locator('#fnDocBranch thead .db-grp').count() >= 2, 'doctor spend has a column group per branch plus the total');
