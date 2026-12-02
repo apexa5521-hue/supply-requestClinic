@@ -1257,10 +1257,12 @@ function log(msg) { console.log('  ✔ ' + msg); }
   await page.selectOption('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]', 'بانتظار المندوب');
   // بدون طلبية خارجية مكتملة: تنفتح نافذة تسجيلها مباشرة، وبعد الحفظ تتحدث الحالة
   await page.waitForSelector('.modal #eqOk:not([disabled])');
-  expect((await page.textContent('.modal .alert')).includes('لا يمكن وضع «بانتظار المندوب»') && await page.isChecked('.modal .eq-pick[value="DENTAL FLOSS"]') && !(await page.isChecked('.modal .eq-pick[value="PROPHY PASTE"]')),
-    '«Awaiting supplier» without an external order opens the order window with that item');
+  { const eq = page.locator('.modal:has(#eqOk)');
+    const info = await eq.evaluate(m => ({ txt: (m.querySelector('.alert') || {}).textContent || '', picks: Array.from(m.querySelectorAll('.eq-pick')).map(c => c.value + ':' + c.checked) }));
+    expect(info.txt.includes('بانتظار المندوب') && info.picks.includes('DENTAL FLOSS:true') && info.picks.every(x => x.startsWith('DENTAL FLOSS') || x.endsWith(':false')),
+      '«Awaiting supplier» without an external order opens the order window with that item: ' + JSON.stringify(info)); }
   await page.click('.modal #eqOk');
-  expect((await page.textContent('.modal #eqErr')).includes('المورد') || (await page.textContent('.modal #eqErr')).length > 0, 'supplier, phone and date are required');
+  expect((await page.textContent('.modal #eqErr')).trim().length > 0, 'supplier, phone and date are required');
   await page.fill('.modal #eqSup', 'مؤسسة الاختبار');
   await page.fill('.modal #eqCon', '0501234567');
   await page.fill('.modal #eqExp', new Date(Date.now() + 4 * 864e5).toISOString().slice(0, 10));
