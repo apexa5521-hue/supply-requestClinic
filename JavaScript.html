@@ -1456,7 +1456,7 @@ const PERM_LIST = ['overview', 'monitor', 'doctors_live', 'surveys', 'doctor_pri
 const GRANTABLE_ALL = ['receipt_audit']; // تُمنح لأي دور حتى التشغيلي
 const WF_NAV = { id: 'workflow', icon: 'route', k: 'nav_workflow' };
 /* طبيبة الجلدية: بدون أي سعر أو قيمة في صفحتها (الخادم لا يرسلها أصلاً) */
-const noPrices = () => !!(S.user && (S.user.noPrices || ['nurse', 'housekeeper'].indexOf(S.user.screen) !== -1 || (['doctor', 'branch'].indexOf(S.user.screen) !== -1 && S.user.priceView !== 'all')));
+const noPrices = () => !!(S.user && !(S.view === 'finance' && S.user.finView) && (S.user.noPrices || ['nurse', 'housekeeper'].indexOf(S.user.screen) !== -1 || (['doctor', 'branch'].indexOf(S.user.screen) !== -1 && S.user.priceView !== 'all')));
 const isMgmt = () => !!S.user && MGMT_SCREENS.indexOf(S.user.screen) !== -1;
 const hasPerm = p => !!S.user && (S.user.perms || []).indexOf(p) !== -1;
 function navItems() {
@@ -1467,6 +1467,8 @@ function navItems() {
     if (S.user.screen === 'finance') list.sort((a, b) => (b.id === 'finance') - (a.id === 'finance'));
     return list.concat([WF_NAV]);
   }
+  // التموين بسماح مؤقت من الأدمن: تبويب المالية (اطلاع وتصدير)
+  if (S.user.screen === 'procurement' && S.user.finView) return (NAV.procurement || []).concat([{ id: 'finance', icon: 'cart', k: 'nav_finance' }]);
   // الهاوس كيبر: طلب جديد وطلباتي فقط
   if (S.user.hk) return (NAV.nurse || []).filter(n => n.id === 'new' || n.id === 'mine');
   return NAV[S.user.screen] || [];
@@ -6949,7 +6951,7 @@ VIEWS.finance = {
   render() {
     if (!FN.month) FN.month = todayStr().slice(0, 7);
     if (!FN.to) FN.to = todayStr();
-    const fin = hasPerm('finance'), px = hasPerm('prices_edit');
+    const fin = hasPerm('finance') || finViewOnly(), px = hasPerm('prices_edit');
     return (fin ? '<section class="card"><div class="card-body rp-filters">' +
         '<div class="field"><span class="label">' + esc(t('rep_period')) + '</span>' + segmented('fnMode', [{ v: 'month', label: t('rep_mode_month'), icon: 'calendar' }, { v: 'cum', label: t('rep_mode_cum'), icon: 'layers' }, { v: 'all', label: t('all_time'), icon: 'clock' }], FN.mode) + '</div>' +
         '<div class="field" id="fnMonthF"><label for="fnMonth">' + esc(t('rep_month')) + '</label><input class="input" type="month" id="fnMonth" value="' + esc(FN.month) + '"></div>' +
@@ -6957,7 +6959,7 @@ VIEWS.finance = {
         (S.branches.length ? '<div class="field"><label for="fnBranch">' + esc(t('branch')) + '</label><select class="select" id="fnBranch"><option value="">' + esc(t('all_branches')) + '</option>' + S.branches.map(b => '<option' + (b === FN.branch ? ' selected' : '') + '>' + esc(b) + '</option>').join('') + '</select></div>' : '') +
         '<button class="btn btn-primary" data-act="fnGo">' + icon('refresh', 'i-sm') + esc(t('rp_update')) + '</button>' +
       '</div></section><div id="fnBody" class="stack" style="gap:18px">' + skeletonList(2) + '</div>' : '') +
-      (fin ? '<section class="card" id="fnChargeCard"><div class="card-head"><div><h2>' + icon('steth') + esc(t('ch_title')) + '</h2><div class="hint">' + esc(t('ch_sub')) + '</div></div>' +
+      (hasPerm('finance') ? '<section class="card" id="fnChargeCard"><div class="card-head"><div><h2>' + icon('steth') + esc(t('ch_title')) + '</h2><div class="hint">' + esc(t('ch_sub')) + '</div></div>' +
         '<div class="input-icon" style="width:240px">' + icon('search') + '<input class="input" id="fnChQ" data-input="fnChQ" value="' + esc(FN.chQ || '') + '" placeholder="' + esc(t('da_search')) + '"></div></div>' +
         '<div class="card-body" id="fnCharges">' + skeletonList(2) + '</div></section>' : '') +
       (px ? '<section class="card" id="fnPriceCard"><div class="card-head"><div><h2>' + icon('tag') + esc(t('fn_prices_title')) + '</h2><div class="hint">' + esc(t('fn_prices_sub')) + '</div></div>' +
@@ -6968,13 +6970,13 @@ VIEWS.finance = {
   mount(root) {
     $$('.segmented', root).forEach(placeThumb);
     fnSyncMode();
-    if (hasPerm('finance')) { fnLoad(); fnLoadCharges(); }
+    if (hasPerm('finance')) { fnLoad(); fnLoadCharges(); } else if (finViewOnly()) fnLoad();
     if (hasPerm('prices_edit')) {
       fnLoadPrices();
       const ch = $('#fnIssues'); if (ch) ch.addEventListener('change', () => { FN.issuesOnly = ch.checked; renderPrices(); });
     }
   },
-  refresh() { if (hasPerm('finance')) fnLoad(true); }
+  refresh() { if (hasPerm('finance') || finViewOnly()) fnLoad(true); }
 };
 /* حسبة الأطباء: ما يُحسب على كل طبيب من طلباته (مستهلك / ماتيريال / الاثنين) — يطبَّق على كل تقاريره فوراً */
 const CHARGES = ['all', 'consumable', 'material'];
@@ -9283,7 +9285,8 @@ VIEWS.users = {
   mount() { renderRoles(); loadUsers(); loadBackup(); loadSetup(); loadNotify(); feLoad(); },
   refresh() { loadUsers(true); }
 };
-/* سماح مؤقت لحسابات تموين محددة بتصدير «حسبة الأطباء» — يفعّله الأدمن ويشيله بضغطة */
+/* سماح مؤقت لحسابات تموين محددة برؤية تبويب المالية (والتصدير معه) — يفعّله الأدمن ويشيله بضغطة */
+const finViewOnly = () => !!(S.user && S.user.screen === 'procurement' && S.user.finView);
 function feLoad() { call('getFinExportGrants').then(feRender).catch(e => { const b = $('#feBox'); if (b) b.innerHTML = emptyState('alert', errMsg(e)); }); }
 function feRender(list) {
   const box = $('#feBox'); if (!box) return;
@@ -11839,14 +11842,14 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
-Object.assign(I18N.ar, { fe_title: 'سماح تصدير حسبة الأطباء (التموين)', fe_sub: 'لحسابات تموين محددة وقت الجرد — بتاريخ انتهاء أو حتى تشيله', fe_none: 'لا توجد حسابات تموين', fe_state: 'الحالة', fe_until: 'حتى تاريخ (اختياري)',
+Object.assign(I18N.ar, { fe_title: 'سماح رؤية تبويب المالية (التموين)', fe_sub: 'لحسابات تموين محددة وقت الجرد: يرون تبويب المالية ويصدّرون منه (اطلاع فقط بدون تعديل) — بتاريخ انتهاء أو حتى تشيله', fe_none: 'لا توجد حسابات تموين', fe_state: 'الحالة', fe_until: 'حتى تاريخ (اختياري)',
   fe_on_until: 'مسموح حتى {d}', fe_on_open: 'مسموح — حتى يُشال', fe_off: 'غير مسموح', fe_expired: 'انتهى في {d}', fe_by: 'بواسطة {b}', fe_allow: 'سماح', fe_stop: 'إيقاف',
-  fe_hint: 'يظهر لهم زر «تصدير حسبة الأطباء» في صفحة الطلبات. يتوقف تلقائياً بعد التاريخ، أو اضغط «إيقاف».', fe_done_on: 'سُمح لـ {n} بتصدير حسبة الأطباء', fe_done_off: 'أُوقف السماح عن {n}',
-  ERR_FIN_EXPORT_OFF: 'تصدير حسبة الأطباء غير مسموح لحسابك — يفعّله الأدمن عند الحاجة' });
-Object.assign(I18N.en, { fe_title: 'Doctor billing export (procurement)', fe_sub: 'For chosen procurement accounts during a stock-take — with an end date or until removed', fe_none: 'No procurement accounts', fe_state: 'Status', fe_until: 'Until (optional)',
+  fe_hint: 'يظهر لهم تبويب «المالية» (حسبة الأطباء والتصدير والتفاصيل) بدون تعديل الحسبة أو الأسعار. يتوقف تلقائياً بعد التاريخ، أو اضغط «إيقاف».', fe_done_on: 'سُمح لـ {n} برؤية تبويب المالية', fe_done_off: 'أُوقف السماح عن {n}',
+  ERR_FIN_EXPORT_OFF: 'تبويب المالية غير مسموح لحسابك — يفعّله الأدمن عند الحاجة' });
+Object.assign(I18N.en, { fe_title: 'Finance tab access (procurement)', fe_sub: 'For chosen procurement accounts during a stock-take: they see the finance tab and export from it (view only) — with an end date or until removed', fe_none: 'No procurement accounts', fe_state: 'Status', fe_until: 'Until (optional)',
   fe_on_until: 'Allowed until {d}', fe_on_open: 'Allowed — until removed', fe_off: 'Not allowed', fe_expired: 'Ended {d}', fe_by: 'by {b}', fe_allow: 'Allow', fe_stop: 'Stop',
-  fe_hint: 'They get the «Export doctor billing» button on the requests page. It stops automatically after the date, or tap «Stop».', fe_done_on: '{n} may now export doctor billing', fe_done_off: 'Export stopped for {n}',
-  ERR_FIN_EXPORT_OFF: 'Exporting doctor billing is not enabled for your account — the admin turns it on when needed' });
+  fe_hint: 'They get the «Finance» tab (doctor billing, export, drill-downs) without editing charges or prices. It stops automatically after the date, or tap «Stop».', fe_done_on: '{n} can now see the finance tab', fe_done_off: 'Export stopped for {n}',
+  ERR_FIN_EXPORT_OFF: 'The finance tab is not enabled for your account — the admin turns it on when needed' });
 Object.assign(I18N.ar, { ew_hint: 'داخل كل طلب تظهر الأصناف اللي تنتظر المورد فقط — والتصدير يطلّعها هي بس (المرسل من نفس الطلب ما يدخل).', ew_export: 'تصدير الأصناف بانتظار المورد',
   ew_only: 'يظهر {n} صنف بانتظار المورد من أصل {m} في الطلب', ew_all_on: 'تعرض كل أصناف الطلب', ew_show_all: 'عرض كل الأصناف', ew_show_wait: 'المنتظرة فقط',
   ew_left: 'المتبقي', ew_supplier: 'المورد', ew_order: 'الطلبية الخارجية', ew_expected: 'الوصول المتوقع', ew_state: 'ملاحظة', ew_late: 'متأخر' });

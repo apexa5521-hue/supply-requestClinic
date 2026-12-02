@@ -571,7 +571,8 @@ function apiCore_(token, fn, args) {
     const def = API_[fn];
     if (!def) throw new Error('ERR_UNKNOWN_FN');
     const user = session_(token);
-    if (!allowed_(def, user)) throw new Error('ERR_FORBIDDEN');
+    if (!allowed_(def, user) && !finViewCall_(user, fn)) throw new Error('ERR_FORBIDDEN');
+    if (user.finView) finViewCall_(user, fn);
     return maskStaff_(user, sanitize_(def.fn.apply(null, [user].concat(args))));
   } finally {
     if (MEMO_.dirty && Object.keys(MEMO_.dirty).length && fn !== 'login' && fn !== 'logout' && fn !== 'ping' && fn.indexOf('get') !== 0) markSheetWrite_();
@@ -672,7 +673,8 @@ function runBatch_(user, calls) {
       const fn = String(c && c[0]);
       const def = API_[fn];
       if (!def || fn.indexOf('get') !== 0) throw new Error('ERR_UNKNOWN_FN'); // القراءة فقط
-      if (!allowed_(def, user)) throw new Error('ERR_FORBIDDEN');
+      if (!allowed_(def, user) && !finViewCall_(user, fn)) throw new Error('ERR_FORBIDDEN');
+      if (user.finView) finViewCall_(user, fn);
       return { ok: true, data: maskStaff_(user, sanitize_(def.fn.apply(null, [user].concat(Array.isArray(c[1]) ? c[1] : [])))) };
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e) };
@@ -2358,6 +2360,15 @@ function applyScope_(user) {
   NO_PRICES_ = PRICE_VIEW_ === 'none';
   if (NO_PRICES_) user.noPrices = true;
   if (PRICE_GATED_.indexOf(user.screen) !== -1) user.priceView = PRICE_VIEW_;
+  // سماح مؤقت من الأدمن: حساب التموين يرى تبويب المالية (اطلاع وتصدير فقط) طول فترة السماح
+  if (user.screen === 'procurement' && finExportOk_(user.name)) user.finView = true;
+}
+/** ما يفتحه سماح المالية لحساب التموين: قراءة صفحة المالية وتقرير الطبيب وتصدير الحسبة — بدون أي تعديل */
+const FIN_VIEW_FNS_ = { getFinance: 1, getDoctorTypes: 1, getDoctorReport: 1, getDoctorCharges: 1, getPriceList: 1, getReportDoctors: 1 };
+function finViewCall_(user, fn) {
+  if (!user.finView || !FIN_VIEW_FNS_[fn]) return false;
+  PRICE_VIEW_ = 'all'; NO_PRICES_ = false; // المالية بالمبالغ (لهذه القراءات فقط)
+  return true;
 }
 /* =====================================================================
  *  أسعار الطبيب: الأطباء لا يرون أي سعر أو قيمة إلا بمنح من الإدارة التنفيذية أو الجودة أو المالية
@@ -2699,7 +2710,7 @@ function getConfig_(user) {
   user.passwordChangeRecommended = passwordChangeRecommended_(account);
   // كل العيادات متاحة للجميع في «مستهلكات عيادة» (مثل طلبات التعقيم لأي فرع)؛ عيادات المستخدم تُعرض أولاً
   user.department = userDept_(user);
-  if (user.screen === 'procurement') user.finExport = finExportOk_(user.name); // سماح مؤقت من الأدمن لتصدير حسبة الأطباء
+  if (user.screen === 'procurement') user.finExport = !!user.finView; // سماح مؤقت من الأدمن لتبويب المالية (والتصدير)
   return {
     user: user,
     clinics: getClinics_(),
@@ -4007,7 +4018,7 @@ function setFinExportGrant_(user, name, on, until) {
 /** شيت كل الأطباء للفترة والفرع: كم صنف وكم ماتيريال وكم مستهلك (من المستلم الصافي) — للمالية، وللتموين بسماح الأدمن */
 function getDoctorTypes_(user, opts) {
   opts = opts || {};
-  if (user.screen === 'procurement' && !finExportOk_(user.name)) throw new Error('ERR_FIN_EXPORT_OFF');
+  if (user.screen === 'procurement' && !user.finView) throw new Error('ERR_FIN_EXPORT_OFF');
   const rep = getStatsReport_(user, { from: opts.from, to: opts.to, branch: opts.branch });
   return { from: rep.from, to: rep.to, branch: str_(opts.branch), generatedAt: new Date(), doctors: rep.docTypes, byBranch: rep.docTypesByBranch, branches: getBranches_(), noPrices: !!NO_PRICES_ };
 }

@@ -2517,12 +2517,16 @@ test('order month: a monthly request raised in the window (15 Jan) is February�
   assert.deepEqual(ids({ from: '2027-02-01', to: '2027-02-28' }), [m], 'February: the monthly order raised in the January window');
   const reqs = api(p, 'getRequests', {});
   assert.deepEqual([reqs.find(r => r.id === m).orderMonth, reqs.find(r => r.id === e).orderMonth], ['2027-02', '2027-01']);
-  // التموين يصدّر بسماح مؤقت من الأدمن فقط
+  // التموين يرى تبويب المالية (ويصدّر) بسماح مؤقت من الأدمن فقط
   throwsCode(() => api(p, 'getDoctorTypes', { from: '2027-02-01', to: '2027-02-28' }), 'ERR_FIN_EXPORT_OFF');
+  throwsCode(() => api(p, 'getFinance', {}), 'ERR_FORBIDDEN');
   const adm = login('المدير', '1234');
   let g = api(adm, 'setFinExportGrant', 'علي', true, '');
   assert.deepEqual(g.find(x => x.name === 'علي').on, true);
   assert.equal(api(p, 'getConfig').user.finExport, true, 'the account knows it may export');
+  assert.ok(api(p, 'getFinance', {}).summary, 'the grant opens the finance tab (view)');
+  assert.ok(api(p, 'getDoctorReport', { doctor: 'د. نورة' }).rows, 'and the doctor drill-down');
+  throwsCode(() => api(p, 'setDoctorCharge', 'د. نورة', 'all'), 'ERR_FORBIDDEN');
   const dt = api(p, 'getDoctorTypes', { from: '2027-02-01', to: '2027-02-28' });
   assert.ok(dt.doctors.some(d => d.name === 'د. نورة') && dt.byBranch.some(d => d.name === 'د. نورة' && d.branch === 'الرياض'), 'per doctor and per branch');
   throwsCode(() => api(n, 'getDoctorTypes', {}), 'ERR_FORBIDDEN');
@@ -2535,6 +2539,7 @@ test('order month: a monthly request raised in the window (15 Jan) is February�
   assert.ok(api(p, 'getDoctorTypes', {}).doctors);
   api(adm, 'setFinExportGrant', 'علي', false);
   throwsCode(() => api(p, 'getDoctorTypes', {}), 'ERR_FIN_EXPORT_OFF');
+  throwsCode(() => api(p, 'getFinance', {}), 'ERR_FORBIDDEN');
   assert.ok(rows(gas, 'Settings').some(r => r.Key === 'FinExportGrants'));
 });
 
