@@ -922,7 +922,12 @@ function trTag(r) {
   return r && r.transferredFrom ? '<span class="tag transferred" title="' + esc(t('tr_tag_hint', { from: r.transferredFrom, to: r.nurse || '', by: r.transferredBy || '', d: r.transferredAt ? fmtDateTime(r.transferredAt) : '' })) + '">' +
     icon('refresh') + esc(t('tr_tag', { from: r.transferredFrom })) + '</span>' : '';
 }
-function bdTag(r) { return bdTag0(r) + trTag(r); }
+function bdTag(r) { return bdTag0(r) + trTag(r) + omInline(r); }
+/* على بطاقة الطلب: «طلب ديسمبر» للشهري المرفوع مسبقاً في نافذة الشهر السابق */
+function omInline(r) {
+  const om = r && r.orderMonth, sub = r ? String(ymdOf(r.submittedAt || r.date) || '').slice(0, 7) : '';
+  return om && sub && om !== sub ? ' <span class="tag" title="' + esc(t('om_hint')) + '">' + icon('calendar') + esc(t('om_tag', { m: monthLabel(om) })) + '</span>' : '';
+}
 function progressBar(s) {
   const m = stMeta(s);
   const pct = s === ST.REJECTED ? 40 : Math.round((m.step / 5) * 100);
@@ -6372,6 +6377,11 @@ VIEWS.overview = {
   mount() { loadDash(); if (!S.loaded.complaints) loadComplaints(true); },
   refresh() { loadDash(true); }
 };
+/* الطلب الشهري المرفوع في نافذة الشهر السابق: يوضح أنه طلب شهر كذا */
+function omTag(r) {
+  const om = r.orderMonth, sub = String(ymdOf(r.submittedAt || r.date) || '').slice(0, 7);
+  return om && sub && om !== sub ? '<div><span class="tag" title="' + esc(t('om_hint')) + '">' + icon('calendar', 'i-sm') + esc(t('om_tag', { m: monthLabel(om) })) + '</span></div>' : '';
+}
 ACT.dashMonth = el => { S.dash.month = el.value; go('overview', true); };
 ACT.dashAll = () => { S.dash.month = ''; go('overview', true); };
 /* الضغط على حالة في «توزيع الحالات»: كل طلبات هذه الحالة (لنفس الشهر المختار) — والضغط على الطلب يفتح تفاصيله */
@@ -6408,8 +6418,8 @@ ACT.dashStatus = el => {
       const top = (fn) => { const c = {}; rows.forEach(r => { const k = fn(r) || '—'; c[k] = (c[k] || 0) + 1; }); return Object.keys(c).sort((a, b) => c[b] - c[a]).slice(0, 4).map(k => esc(k) + ' <b>' + c[k] + '</b>').join(' · '); };
       $('#dsOut', m.el).innerHTML = '<div class="hint" style="margin-bottom:6px">' + esc(t('dash_status_n', { n: rows.length })) + (ownerTxt() ? ' · ' + icon('user', 'i-sm') + ' <b>' + esc(ownerTxt()) + '</b>' : '') + '</div>' +
         (rows.length ? '<div class="hint" style="margin-bottom:8px;line-height:1.8">' + icon('pin', 'i-sm') + ' ' + top(r => r.branch) + '<br>' + icon('steth', 'i-sm') + ' ' + top(r => docLabel(r)) + '<br>' + icon('user', 'i-sm') + ' ' + top(r => r.nurse) + '</div>' : '') +
-        (rows.length ? '<div class="table-wrap" style="max-height:55vh;overflow:auto"><table class="table"><thead><tr><th>#</th><th>' + esc(t('date')) + '</th><th>' + esc(t('branch')) + '</th><th>' + esc(t('clinic')) + '</th><th>' + esc(t('doctor')) + '</th><th>' + esc(t('xl_nurse')) + '</th><th>' + esc(t('type')) + '</th></tr></thead><tbody>' +
-          rows.map(r => '<tr><td><button class="btn btn-ghost btn-sm mono" data-act="detail" data-id="' + esc(r.id) + '" style="min-height:26px;padding:2px 6px">' + esc(r.id) + '</button>' + (r.atBranch ? ' ' + arrivedTag(r) : '') + '</td><td>' + esc(fmtDate(r.date)) + '</td><td>' + esc(r.branch || '—') + '</td><td>' + esc(r.clinic || '—') + '</td><td>' + esc(docLabel(r)) + '</td><td>' + esc(r.nurse || '—') + '</td><td>' + typeTag(r.type, r.exempt) + '</td></tr>' + (stage === 'partial' ? partialRemRow(r, 7) : '')).join('') +
+        (rows.length ? '<div class="table-wrap" style="max-height:55vh;overflow:auto"><table class="table"><thead><tr><th>#</th><th>' + esc(t('om_sub_date')) + '</th><th>' + esc(t('branch')) + '</th><th>' + esc(t('clinic')) + '</th><th>' + esc(t('doctor')) + '</th><th>' + esc(t('xl_nurse')) + '</th><th>' + esc(t('type')) + '</th></tr></thead><tbody>' +
+          rows.map(r => '<tr><td><button class="btn btn-ghost btn-sm mono" data-act="detail" data-id="' + esc(r.id) + '" style="min-height:26px;padding:2px 6px">' + esc(r.id) + '</button>' + (r.atBranch ? ' ' + arrivedTag(r) : '') + '</td><td>' + esc(fmtDate(r.date)) + omTag(r) + '</td><td>' + esc(r.branch || '—') + '</td><td>' + esc(r.clinic || '—') + '</td><td>' + esc(docLabel(r)) + '</td><td>' + esc(r.nurse || '—') + '</td><td>' + typeTag(r.type, r.exempt) + '</td></tr>' + (stage === 'partial' ? partialRemRow(r, 7) : '')).join('') +
           '</tbody></table></div>' : emptyState('search', t('no_match')));
     };
     [['dsB', 'b'], ['dsD', 'd'], ['dsN', 'n']].forEach(x => $('#' + x[0], m.el).addEventListener('change', e => { f[x[1]] = e.target.value; draw(); }));
@@ -11842,6 +11852,8 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { om_sub_date: 'تاريخ الرفع', om_tag: 'طلب {m}', om_hint: 'طلب شهري رُفع في نافذة الشهر السابق — يُحسب لشهر صرفه' });
+Object.assign(I18N.en, { om_sub_date: 'Raised on', om_tag: '{m} order', om_hint: 'Monthly request raised in the previous month’s window — counts for its dispatch month' });
 Object.assign(I18N.ar, { fe_title: 'سماح رؤية تبويب المالية (التموين)', fe_sub: 'لحسابات تموين محددة وقت الجرد: يرون تبويب المالية ويصدّرون منه (اطلاع فقط بدون تعديل) — بتاريخ انتهاء أو حتى تشيله', fe_none: 'لا توجد حسابات تموين', fe_state: 'الحالة', fe_until: 'حتى تاريخ (اختياري)',
   fe_on_until: 'مسموح حتى {d}', fe_on_open: 'مسموح — حتى يُشال', fe_off: 'غير مسموح', fe_expired: 'انتهى في {d}', fe_by: 'بواسطة {b}', fe_allow: 'سماح', fe_stop: 'إيقاف',
   fe_hint: 'يظهر لهم تبويب «المالية» (حسبة الأطباء والتصدير والتفاصيل) بدون تعديل الحسبة أو الأسعار. يتوقف تلقائياً بعد التاريخ، أو اضغط «إيقاف».', fe_done_on: 'سُمح لـ {n} برؤية تبويب المالية', fe_done_off: 'أُوقف السماح عن {n}',

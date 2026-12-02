@@ -2941,7 +2941,7 @@ function queryRequests_(filters) {
     if (filters.branch && r.branch !== filters.branch) return false;
     if (filters.nurse && r.nurse !== filters.nurse) return false;
     if (filters.doctorUser && !isMyDoctor_(filters.doctorUser, r.doctor)) return false;
-    if (filters.month && monthOf_(r.date) !== filters.month) return false;
+    if (filters.month && (r.orderMonth || monthOf_(r.date)) !== filters.month) return false; // شهر الطلب: الشهري في شهر صرفه، الطارئ في شهر رفعه
     if (filters.recent && (r.status === ST.RECEIVED || isOff_(r.status)) &&
         (Date.now() - toMs_(r.receivedAt || r.reviewedAt || r.date)) > ARCHIVE_DAYS * 864e5 && !nurseClaimCounts_(r.id).pending) return false;
     return true;
