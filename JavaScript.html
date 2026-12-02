@@ -3346,7 +3346,7 @@ VIEWS.requests = {
       // قواعد الطلبات كما حددتها الإدارة/الجودة/المالية: النافذة، الصرف، الطارئ، حدود الأطباء — للتموين أيضاً
       '<div class="rule-slot">' + ruleBarHtml() + '</div>' +
       '<div id="procCycle"></div>' +
-      '<div class="row-wrap" style="justify-content:flex-end;margin:-4px 0 8px"><button class="btn btn-sm" data-act="dtExport">' + icon('file', 'i-sm') + esc(t('dte_btn')) + '</button></div>' +
+      (S.user && S.user.finExport ? '<div class="row-wrap" style="justify-content:flex-end;margin:-4px 0 8px"><button class="btn btn-sm" data-act="dtExport">' + icon('file', 'i-sm') + esc(t('dte_btn')) + '</button></div>' : '') +
       '<div id="procChips"></div><div id="procHint"></div>' +
       '<div class="card card-pad" id="procFilters" style="padding:14px"><div class="form-grid proc-grid">' +
         '<div class="input-icon">' + icon('search') + '<input class="input" data-input="procQ" value="' + esc(p.q) + '" placeholder="' + esc(t('search_requests')) + '"></div>' +
@@ -9270,6 +9270,7 @@ VIEWS.users = {
       '<button class="btn btn-primary" data-act="userNew">' + icon('plus', 'i-sm') + esc(t('add_user')) + '</button></div></div>' +
       '<div class="card-body stack">' + (S.hasAdmin ? '' : '<div class="alert danger"><span class="alert-ic">' + icon('shield') + '</span><span><b>' + esc(t('no_admin_title')) + '</b> ' + esc(t('no_admin_hint')) + '</span></div>') +
       '<div id="uLinks"></div><div id="uTable"><div class="skel" style="height:120px"></div></div></div></section>' +
+      '<section class="card" id="feCard"><div class="card-head"><div><h2>' + icon('file') + esc(t('fe_title')) + '</h2><div class="hint">' + esc(t('fe_sub')) + '</div></div></div><div class="card-body"><div id="feBox"><div class="skel" style="height:60px"></div></div></div></section>' +
       '<section class="card"><div class="card-head"><div><h2>' + icon('shield') + esc(t('roles_title')) + '</h2><div class="hint">' + esc(t('roles_sub')) + '</div></div>' +
       '<button class="btn btn-soft" data-act="roleNew">' + icon('plus', 'i-sm') + esc(t('add_role')) + '</button></div><div class="card-body"><div id="rTable"></div></div></section>' +
       '<section class="card"><div class="card-head"><div><h2>' + icon('bell') + esc(t('nt_title')) + '</h2><div class="hint">' + esc(t('nt_sub')) + '</div></div>' +
@@ -9279,8 +9280,28 @@ VIEWS.users = {
       '<section class="card"><div class="card-head"><div><h2>' + icon('refresh') + esc(t('su_title')) + '</h2><div class="hint">' + esc(t('su_sub')) + '</div></div>' +
       '<button class="btn btn-soft" data-act="setupNow" id="suBtn">' + icon('play', 'i-sm') + esc(t('su_run')) + '</button></div><div class="card-body"><div id="suBox" class="stack"><div class="skel" style="height:40px"></div></div></div></section>';
   },
-  mount() { renderRoles(); loadUsers(); loadBackup(); loadSetup(); loadNotify(); },
+  mount() { renderRoles(); loadUsers(); loadBackup(); loadSetup(); loadNotify(); feLoad(); },
   refresh() { loadUsers(true); }
+};
+/* سماح مؤقت لحسابات تموين محددة بتصدير «حسبة الأطباء» — يفعّله الأدمن ويشيله بضغطة */
+function feLoad() { call('getFinExportGrants').then(feRender).catch(e => { const b = $('#feBox'); if (b) b.innerHTML = emptyState('alert', errMsg(e)); }); }
+function feRender(list) {
+  const box = $('#feBox'); if (!box) return;
+  if (!list.length) { box.innerHTML = emptyState('users', t('fe_none')); return; }
+  box.innerHTML = '<div class="table-wrap"><table class="table"><thead><tr><th>' + esc(t('name')) + '</th><th>' + esc(t('fe_state')) + '</th><th>' + esc(t('fe_until')) + '</th><th></th></tr></thead><tbody>' +
+    list.map(x => '<tr data-name="' + esc(x.name) + '"><td><b>' + esc(x.name) + '</b>' + (x.department ? ' ' + deptTag(x.department, true) : '') + '</td>' +
+      '<td>' + (x.on ? '<span class="badge" style="--tone:var(--t-green)"><i class="dot"></i>' + esc(x.until ? t('fe_on_until', { d: x.until }) : t('fe_on_open')) + '</span>' + (x.by ? '<div class="hint">' + esc(t('fe_by', { b: x.by })) + '</div>' : '')
+        : x.expired ? '<span class="badge" style="--tone:var(--t-gray)"><i class="dot"></i>' + esc(t('fe_expired', { d: x.until })) + '</span>' : '<span class="muted">' + esc(t('fe_off')) + '</span>') + '</td>' +
+      '<td><input class="input fe-until" type="date" value="' + esc(x.on ? x.until : '') + '" style="max-width:170px" aria-label="' + esc(t('fe_until')) + '"></td>' +
+      '<td class="num">' + (x.on ? '<button class="btn btn-danger-soft btn-sm" data-act="feSet" data-on="0">' + icon('lock', 'i-sm') + esc(t('fe_stop')) + '</button>'
+        : '<button class="btn btn-primary btn-sm" data-act="feSet" data-on="1">' + icon('check', 'i-sm') + esc(t('fe_allow')) + '</button>') + '</td></tr>').join('') + '</tbody></table></div>' +
+    '<div class="hint" style="margin-top:8px">' + icon('info', 'i-sm') + ' ' + esc(t('fe_hint')) + '</div>';
+}
+ACT.feSet = el => {
+  const tr = el.closest('tr'), on = el.dataset.on === '1', until = $('.fe-until', tr).value;
+  busy(el, true);
+  call('setFinExportGrant', tr.dataset.name, on, on ? until : '').then(list => { feRender(list); toast(t(on ? 'fe_done_on' : 'fe_done_off', { n: tr.dataset.name }), 'success'); })
+    .catch(e => { busy(el, false); toast(errMsg(e), 'error'); });
 };
 /* أنواع الإشعارات: لكل نوع تشغيل/إيقاف، الإيميل، الجوال، وأدوار تستلم نسخة */
 let NT = null;
@@ -11818,6 +11839,14 @@ Object.assign(I18N.ar, { stg_extwait: 'بانتظار المورد الخارج�
 Object.assign(I18N.en, { stg_extwait: 'Awaiting external supplier', ext_wait_tag: 'Awaiting supplier: {n} item(s)', ext_wait_exp: 'expected {d}' });
 Object.assign(I18N.ar, { nav_guide: 'شرح العهدة', sub_guide: 'آلية البلاغ والمعيار والاحتياطي والتعويض' });
 Object.assign(I18N.en, { nav_guide: 'Custody guide', sub_guide: 'How reports, standards, spares and replacements work' });
+Object.assign(I18N.ar, { fe_title: 'سماح تصدير حسبة الأطباء (التموين)', fe_sub: 'لحسابات تموين محددة وقت الجرد — بتاريخ انتهاء أو حتى تشيله', fe_none: 'لا توجد حسابات تموين', fe_state: 'الحالة', fe_until: 'حتى تاريخ (اختياري)',
+  fe_on_until: 'مسموح حتى {d}', fe_on_open: 'مسموح — حتى يُشال', fe_off: 'غير مسموح', fe_expired: 'انتهى في {d}', fe_by: 'بواسطة {b}', fe_allow: 'سماح', fe_stop: 'إيقاف',
+  fe_hint: 'يظهر لهم زر «تصدير حسبة الأطباء» في صفحة الطلبات. يتوقف تلقائياً بعد التاريخ، أو اضغط «إيقاف».', fe_done_on: 'سُمح لـ {n} بتصدير حسبة الأطباء', fe_done_off: 'أُوقف السماح عن {n}',
+  ERR_FIN_EXPORT_OFF: 'تصدير حسبة الأطباء غير مسموح لحسابك — يفعّله الأدمن عند الحاجة' });
+Object.assign(I18N.en, { fe_title: 'Doctor billing export (procurement)', fe_sub: 'For chosen procurement accounts during a stock-take — with an end date or until removed', fe_none: 'No procurement accounts', fe_state: 'Status', fe_until: 'Until (optional)',
+  fe_on_until: 'Allowed until {d}', fe_on_open: 'Allowed — until removed', fe_off: 'Not allowed', fe_expired: 'Ended {d}', fe_by: 'by {b}', fe_allow: 'Allow', fe_stop: 'Stop',
+  fe_hint: 'They get the «Export doctor billing» button on the requests page. It stops automatically after the date, or tap «Stop».', fe_done_on: '{n} may now export doctor billing', fe_done_off: 'Export stopped for {n}',
+  ERR_FIN_EXPORT_OFF: 'Exporting doctor billing is not enabled for your account — the admin turns it on when needed' });
 Object.assign(I18N.ar, { ew_hint: 'داخل كل طلب تظهر الأصناف اللي تنتظر المورد فقط — والتصدير يطلّعها هي بس (المرسل من نفس الطلب ما يدخل).', ew_export: 'تصدير الأصناف بانتظار المورد',
   ew_only: 'يظهر {n} صنف بانتظار المورد من أصل {m} في الطلب', ew_all_on: 'تعرض كل أصناف الطلب', ew_show_all: 'عرض كل الأصناف', ew_show_wait: 'المنتظرة فقط',
   ew_left: 'المتبقي', ew_supplier: 'المورد', ew_order: 'الطلبية الخارجية', ew_expected: 'الوصول المتوقع', ew_state: 'ملاحظة', ew_late: 'متأخر' });

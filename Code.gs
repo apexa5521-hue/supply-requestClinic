@@ -854,6 +854,8 @@ const API_ = {
   reassignShipDriver:        { screens: ['procurement'], fn: reassignShipDriver_ },
   driverScan:                { screens: ['driver'], fn: driverScan_ },
   getDoctorTypes:            { screens: ['procurement'], perm: 'finance', fn: getDoctorTypes_ },
+  getFinExportGrants:        { screens: [], perm: 'users', fn: getFinExportGrants_ },
+  setFinExportGrant:         { screens: [], perm: 'users', fn: setFinExportGrant_ },
   getShipLabels:             { screens: ['procurement'], fn: getShipLabels_ },
   saveDrivers:               { screens: ['procurement'], fn: saveDrivers_ },
   addBox:                    { screens: ['procurement'], fn: addBox_ },
@@ -2697,6 +2699,7 @@ function getConfig_(user) {
   user.passwordChangeRecommended = passwordChangeRecommended_(account);
   // كل العيادات متاحة للجميع في «مستهلكات عيادة» (مثل طلبات التعقيم لأي فرع)؛ عيادات المستخدم تُعرض أولاً
   user.department = userDept_(user);
+  if (user.screen === 'procurement') user.finExport = finExportOk_(user.name); // سماح مؤقت من الأدمن لتصدير حسبة الأطباء
   return {
     user: user,
     clinics: getClinics_(),
@@ -3962,9 +3965,49 @@ function getFinance_(user, opts) {
   };
 }
 
-/** شيت كل الأطباء للفترة والفرع: كم صنف وكم ماتيريال وكم مستهلك (من المستلم الصافي) — للمالية والتموين */
+/**
+ * سماح مؤقت لحسابات تموين محددة بتصدير «حسبة الأطباء» (عند طلب المدير المالي جرداً) — يفعّله الأدمن ويشيله بضغطة.
+ * Settings ← FinExportGrants = {"Ahmed": {"until": "2026-12-31", "by": "المدير", "at": "…"}} · until فارغ = حتى يشيله الأدمن
+ */
+const FIN_EXPORT_KEY_ = 'FinExportGrants';
+function finExportGrants_() {
+  if (MEMO_.finEx) return MEMO_.finEx;
+  let o = {};
+  try { o = JSON.parse(str_(getSetting_(FIN_EXPORT_KEY_, '')) || '{}') || {}; } catch (e) { o = {}; }
+  return (MEMO_.finEx = o && typeof o === 'object' && !Array.isArray(o) ? o : {});
+}
+function finExportOk_(name) {
+  const g = finExportGrants_()[str_(name)];
+  return !!g && (!g.until || riyadh_(Date.now()) <= g.until);
+}
+function getFinExportGrants_(user) {
+  const g = finExportGrants_(), today = riyadh_(Date.now());
+  return read_('Users').rows.filter(function (r) { return str_(r.Name) && roleScreen_(r.Role) === 'procurement'; }).map(function (r) {
+    const n = str_(r.Name), x = g[n];
+    return { name: n, department: normDept_(r.Department), on: !!x && (!x.until || today <= x.until), until: x ? x.until || '' : '', by: x ? x.by || '' : '', at: x ? x.at || '' : '', expired: !!x && !!x.until && today > x.until };
+  }).sort(function (a, b) { return (b.on - a.on) || a.name.localeCompare(b.name); });
+}
+function setFinExportGrant_(user, name, on, until) {
+  name = str_(name); until = str_(until);
+  if (until && !/^\d{4}-\d{2}-\d{2}$/.test(until)) throw new Error('ERR_BAD_DATE');
+  const u = read_('Users').rows.filter(function (r) { return str_(r.Name) === name; })[0];
+  if (!u || roleScreen_(u.Role) !== 'procurement') throw new Error('ERR_NOT_FOUND');
+  withLock_(function () {
+    const g = JSON.parse(JSON.stringify(finExportGrants_()));
+    if (on) g[name] = { until: until, by: user.name, at: new Date().toISOString() }; else delete g[name];
+    const t = read_('Settings'), js = JSON.stringify(g), row = t.rows.filter(function (r) { return str_(r.Key) === FIN_EXPORT_KEY_; })[0];
+    if (!row) append_('Settings', { Key: FIN_EXPORT_KEY_, Value: js, Notes: 'حسابات التموين المسموح لها تصدير حسبة الأطباء مؤقتاً (until = آخر يوم)' });
+    else setCells_(t, row, { Value: js });
+    logAction_('', (on ? 'سماح تصدير حسبة الأطباء لـ ' + name + (until ? ' حتى ' + until : '') : 'إلغاء سماح تصدير حسبة الأطباء عن ' + name), user.name);
+  });
+  resetMemo_();
+  return getFinExportGrants_(user);
+}
+
+/** شيت كل الأطباء للفترة والفرع: كم صنف وكم ماتيريال وكم مستهلك (من المستلم الصافي) — للمالية، وللتموين بسماح الأدمن */
 function getDoctorTypes_(user, opts) {
   opts = opts || {};
+  if (user.screen === 'procurement' && !finExportOk_(user.name)) throw new Error('ERR_FIN_EXPORT_OFF');
   const rep = getStatsReport_(user, { from: opts.from, to: opts.to, branch: opts.branch });
   return { from: rep.from, to: rep.to, branch: str_(opts.branch), generatedAt: new Date(), doctors: rep.docTypes, byBranch: rep.docTypesByBranch, branches: getBranches_(), noPrices: !!NO_PRICES_ };
 }
