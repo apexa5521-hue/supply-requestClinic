@@ -1245,7 +1245,7 @@ function log(msg) { console.log('  ✔ ' + msg); }
   // ---------- المكرر: طلب سابق قيد التجهيز وجاء بعده طلب بنفس الأصناف → شارة «مكرر» ومقارنة ثم إلغاء السابق مربوطاً بالجديد ----------
   await login(page, 'سارة', '1111');
   const [dOld, dNew] = await page.evaluate(async () => {
-    const mk = () => call('createRequest', { clinic: 'Sterilization', branch: 'عنيزة', type: 'شهري', items: [{ name: 'MICRO BRUSH FINE', qty: 5 }, { name: 'Etchant Blue Tip', qty: 2 }] }).then(r => r.id);
+    const mk = () => call('createRequest', { clinic: 'Sterilization', branch: 'جدة', type: 'شهري', items: [{ name: 'MICRO BRUSH FINE', qty: 5 }, { name: 'Etchant Blue Tip', qty: 2 }] }).then(r => r.id);
     const a = await mk(); const b = await mk(); return [a, b];
   });
   await logout(page);
