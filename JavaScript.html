@@ -3560,7 +3560,7 @@ function procCard(r) {
   return '<article class="req' + (sel ? ' selected' : '') + (open ? ' open' : '') + (r.type === 'طارئ' ? ' urgent' : '') + '" data-rid="' + esc(r.id) + '"' + reqTone(r) + '>' +
     '<div class="req-main">' +
       '<input type="checkbox" class="check" data-change="procSel" data-id="' + esc(r.id) + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(r.id) + '">' +
-      '<div class="grow clickable" data-act="procToggle" data-id="' + esc(r.id) + '" style="cursor:pointer"><div class="row-wrap"><span class="req-id">' + esc(r.id) + '</span>' + typeTag(r.type, r.exempt) + bdTag(r) + branchTag(r.branch) + deptTag(r.department, true) + arrivedTag(r) + noteTags(r) +
+      '<div class="grow clickable" data-act="procToggle" data-id="' + esc(r.id) + '" style="cursor:pointer"><div class="row-wrap"><span class="req-id">' + esc(r.id) + '</span>' + typeTag(r.type, r.exempt) + bdTag(r) + branchTag(r.branch) + deptTag(r.department, true) + arrivedTag(r) + dupTag(r) + noteTags(r) +
         '</div>' + whoLine(r) +
         '<div class="req-sub">' + stageStamp(r) + '<span>' + icon('package') + esc(t('items_count', { n: r.itemCount || 0 })) + '</span>' + extWaitTag(r) + '</div>' + journeyHtml(r) + slaBar(r) + nowBox(r) + itemsPreview(r) + shipTrack(r) + transitLine(r) + cancelBox(r) + '</div>' +
       '<div class="req-side">' + badge(r.status, r) + '</div>' +
@@ -3570,38 +3570,74 @@ function procCard(r) {
       '<button class="btn btn-sm' + (open ? ' btn-soft' : '') + '" data-act="procToggle" data-id="' + esc(r.id) + '">' + icon('package', 'i-sm') + esc(t('view_items')) + icon('chevd', 'i-sm chev' + (open ? ' open' : '')) + '</button>' +
       '<button class="btn btn-sm btn-ghost" data-act="detail" data-id="' + esc(r.id) + '">' + icon('eye', 'i-sm') + esc(t('details')) + '</button>' +
       (canRevert(r) ? '<button class="btn btn-sm btn-ghost revert-btn" data-act="revertStep" data-id="' + esc(r.id) + '">' + icon('refresh', 'i-sm') + esc(t('revert_step')) + '</button>' : '') +
-      (CANCELLABLE.indexOf(r.status) !== -1 && !(r.shipmentCount > 0) && r.status !== ST.REJECTED ? '<button class="btn btn-sm btn-ghost link-danger" data-act="dupCancel" data-id="' + esc(r.id) + '">' + icon('layers', 'i-sm') + esc(t('dup_btn')) + '</button>' : '') +
+      (CANCELLABLE.indexOf(r.status) !== -1 && !(r.shipmentCount > 0) && r.status !== ST.REJECTED ? '<button class="btn btn-sm ' + (r.dupBy ? 'btn-danger' : 'btn-ghost link-danger') + '" data-act="dupCancel" data-id="' + esc(r.id) + '">' + icon('layers', 'i-sm') + esc(t('dup_btn')) + '</button>' : '') +
       (S.user.screen === 'procurement' && [ST.RECEIVED, ST.CANCELLED, ST.REJECTED].indexOf(r.status) === -1 ? '<button class="btn btn-sm btn-ghost" data-act="eoFromReq" data-id="' + esc(r.id) + '">' + icon('cart', 'i-sm') + esc(t('eo_from_req')) + '</button>' : '') +
     '</div>' +
     (open ? '<div class="req-expand" id="exp-' + esc(r.id) + '">' + procItemsHtml(r) + '</div>' : '') +
   '</article>';
 }
-/* الخيار الثاني: الطلب الجديد مكرر — يُلغى ويُكمل المتبقي من الطلب القديم المرسل جزئياً (الإثبات على الطلبين) */
-ACT.dupCancel = el => {
-  const id = el.dataset.id;
-  const r = (S.proc.list || []).find(x => x.id === id) || {};
-  const olds = (S.proc.list || []).filter(x => x.id !== id && x.clinic === r.clinic && x.sentQty > 0 && x.remainingQty > 0 && [ST.CANCELLED, ST.REJECTED].indexOf(x.status) === -1);
-  const m = openModal({ title: esc(t('dup_title')), sub: esc(id + (r.clinic ? ' · ' + r.clinic : '')), icon: 'layers', tone: 'danger', size: 'sm',
-    body: '<div class="field"><label for="dupOld">' + esc(t('dup_old')) + '</label><input class="input" id="dupOld" dir="ltr" list="dupOldL" placeholder="REQ-…" autocomplete="off">' +
-        '<datalist id="dupOldL">' + olds.map(x => '<option value="' + esc(x.id) + '">' + esc(fmtDate(x.date)) + '</option>').join('') + '</datalist>' +
-        (olds.length ? '<div class="hint">' + esc(t('dup_olds', { n: olds.length })) + ' ' + olds.slice(0, 4).map(x => '<button type="button" class="link-btn" data-pick="' + esc(x.id) + '">' + esc(x.id) + '</button>').join(' ') + '</div>' : '') + '</div>' +
-      '<div class="field"><label for="dupNote">' + esc(t('dup_note')) + '</label><input class="input" id="dupNote" maxlength="300"></div>' +
-      '<div class="hint">' + icon('info', 'i-sm') + ' ' + esc(t('dup_hint')) + '</div>' +
-      '<div class="field-error hidden" id="dupErr">' + icon('alert', 'i-sm') + '<span></span></div>',
-    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('close')) + '</button><button class="btn btn-danger" id="dupOk">' + icon('x', 'i-sm') + esc(t('dup_go')) + '</button>' });
-  m.el.querySelectorAll('[data-pick]').forEach(b => b.addEventListener('click', () => { $('#dupOld', m.el).value = b.dataset.pick; }));
-  $('#dupOk', m.el).addEventListener('click', e => {
-    const b = e.currentTarget, err = $('#dupErr', m.el), old = $('#dupOld', m.el).value.trim();
-    err.classList.add('hidden');
-    if (!old) { err.querySelector('span').textContent = t('ERR_LINK_REQUIRED'); err.classList.remove('hidden'); return; }
-    busy(b, true);
-    call('cancelAsDuplicate', id, old, $('#dupNote', m.el).value.trim()).then(res => {
-      busy(b, false); closeModal(m); toast(t('dup_done', { n: res.keep }), 'success'); loadProc(true);
-    }).catch(er => { busy(b, false); err.querySelector('span').textContent = errMsg(er); err.classList.remove('hidden'); });
-  });
-};
 Object.assign(I18N.ar, { dup_btn: 'إلغاء كمكرر', dup_title: 'إلغاء الطلب لأنه مكرر', dup_old: 'رقم الطلب القديم المرسل جزئياً', dup_olds: 'طلبات لنفس العيادة فيها متبقٍ:', dup_note: 'ملاحظة (اختياري)', dup_hint: 'يُلغى هذا الطلب ويُكمل التموين إرسال المتبقي من الطلب القديم. يُتحقق أنه لنفس العيادة وفيه متبقٍ من نفس الأصناف، ويُسجل الإثبات على الطلبين.', dup_go: 'إلغاء كمكرر', dup_done: 'أُلغي الطلب — المتبقي يُرسل من {n}', dup_open: 'فتح الطلب {n}', ERR_LINK_NO_REMAINING: 'الطلب القديم ليس فيه متبقٍ من أصناف هذا الطلب', ERR_HAS_SHIPMENTS: 'أُرسل شيء من هذا الطلب — لا يُلغى كاملاً' });
 Object.assign(I18N.en, { dup_btn: 'Cancel as duplicate', dup_title: 'Cancel this request as a duplicate', dup_old: 'Older partially-sent request number', dup_olds: 'Same-clinic requests with items left:', dup_note: 'Note (optional)', dup_hint: 'This request is cancelled and procurement sends the remaining from the older request. It is checked to be the same clinic with the same items left, and the proof is recorded on both requests.', dup_go: 'Cancel as duplicate', dup_done: 'Cancelled — the remaining ships from {n}', dup_open: 'Open {n}', ERR_LINK_NO_REMAINING: 'The older request has nothing left of this request’s items', ERR_HAS_SHIPMENTS: 'Something from this request was already sent — it cannot be cancelled whole' });
+/* مكرر محتمل: طلب أحدث لنفس العيادة يغطي كل أصناف هذا الطلب — شارة حمراء على البطاقة تفتح المراجعة */
+function dupTag(r) {
+  if (!r.dupBy || r.status === ST.CANCELLED) return '';
+  return '<button type="button" class="tag dup-tag" style="--tone:var(--t-red)" data-act="dupCancel" data-id="' + esc(r.id) + '" title="' + esc(t('dupx_tag_h', { n: r.dupBy.id })) + '">' + icon('layers', 'i-sm') + esc(t(r.dupBy.match === 'exact' ? 'dupx_tag_exact' : 'dupx_tag_cover', { n: r.dupBy.id })) + '</button>';
+}
+function dupCmpHtml(c) {
+  const row = (cls, ic, item, a, b) => '<tr class="' + cls + '"><td>' + icon(ic, 'i-sm') + '</td><td><b>' + esc(item) + '</b></td><td class="num">' + a + '</td><td class="num">' + b + '</td></tr>';
+  const n = v => v === '' ? '<span class="muted">—</span>' : fmtNum(v, 0);
+  return '<div class="table-wrap"><table class="table dup-cmp"><thead><tr><th></th><th>' + esc(t('items')) + '</th><th class="num">' + esc(t('dupx_this')) + '</th><th class="num">' + esc(t('dupx_other')) + '</th></tr></thead><tbody>' +
+    c.same.map(x => row('ok', 'check', x.item, n(x.qty), n(x.qty))).join('') +
+    c.more.map(x => row('ok', 'check', x.item, n(x.oldQty), n(x.newQty))).join('') +
+    c.less.map(x => row('bad', 'alert', x.item, n(x.oldQty), n(x.newQty))).join('') +
+    c.onlyOld.map(x => row('bad', 'xc', x.item, n(x.qty), n(''))).join('') +
+    c.onlyNew.map(x => row('extra', 'plus', x.item, n(''), n(x.qty))).join('') + '</tbody></table></div>';
+}
+/* «مكرر؟»: النظام يطابق أصناف الطلب مع طلبات نفس العيادة، ويعرض المقارنة قبل الإلغاء */
+ACT.dupCancel = el => {
+  const id = el.dataset.id;
+  const m = openModal({ title: esc(t('dupx_title')), sub: '<span class="mono">' + esc(id) + '</span>', icon: 'layers', tone: 'danger', size: 'lg',
+    body: '<div id="dupBody">' + skeletonList(2) + '</div><div class="field-error hidden" id="dupErr">' + icon('alert', 'i-sm') + '<span></span></div>',
+    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('close')) + '</button>' });
+  const err = $('#dupErr', m.el), fail = msg => { err.querySelector('span').textContent = msg; err.classList.remove('hidden'); };
+  const done = (msg) => { closeModal(m); toast(msg, 'success', 6000); loadProc(true); };
+  call('findDuplicates', id).then(d => {
+    const cands = d.candidates || [];
+    const head = '<div class="hint" style="margin-bottom:10px">' + esc(t('dupx_intro', { c: d.clinic + (d.branch ? ' — ' + d.branch : ''), n: d.items.length })) + '</div>';
+    if (!cands.length) { $('#dupBody', m.el).innerHTML = head + emptyState('checkc', t('dupx_none')); return; }
+    $('#dupBody', m.el).innerHTML = head + cands.map((c, i) => {
+      const good = c.match === 'exact' || c.match === 'covers';
+      const tone = c.match === 'exact' ? 'var(--t-red)' : c.match === 'covers' ? 'var(--t-orange)' : 'var(--t-gray)';
+      // الأحدث يغطيه → يُلغى هذا (السابق)؛ الأقدم المرسل جزئياً فيه متبقٍ من نفس الأصناف → يُلغى هذا (الجديد) ويكمل القديم
+      const oldPartial = !c.newer && c.sentQty > 0 && c.remainingQty > 0 && d.items.some(x => c.remaining.indexOf(x.item) !== -1);
+      const act = c.newer ? (d.canCancel && good ? '<button class="btn btn-danger btn-sm" data-dupx="replaced" data-i="' + i + '">' + icon('x', 'i-sm') + esc(t('dupx_go_old', { n: c.id })) + '</button>' : '<span class="hint">' + esc(t(d.canCancel ? 'dupx_not_cover' : 'dupx_cant')) + '</span>')
+        : oldPartial ? '<button class="btn btn-danger btn-sm" data-dupx="partial" data-i="' + i + '">' + icon('x', 'i-sm') + esc(t('dupx_go_new', { n: c.id })) + '</button>' : '<span class="hint">' + esc(t('dupx_older')) + '</span>';
+      return '<section class="card dup-cand" style="--tone:' + tone + ';margin-bottom:12px"><div class="card-head"><div><h3 class="row-wrap" style="gap:8px"><button type="button" class="link-btn mono" data-act="detail" data-id="' + esc(c.id) + '">' + esc(c.id) + '</button>' +
+          '<span class="tag" style="--tone:' + tone + '">' + esc(t('dupx_m_' + c.match)) + '</span><span class="tag">' + esc(t(c.newer ? 'dupx_newer' : 'dupx_older_tag')) + '</span>' + badge(c.status) + '</h3>' +
+          '<div class="hint">' + esc(fmtDateTime(c.date)) + ' · ' + esc(c.type || '') + (c.doctor ? ' · ' + esc(c.doctor) : '') + (c.nurse ? ' · ' + esc(c.nurse) : '') + '</div></div><div>' + act + '</div></div>' +
+        '<div class="card-body">' + dupCmpHtml(c) + '</div></section>';
+    }).join('') + '<div class="field"><label for="dupNote">' + esc(t('dup_note')) + '</label><input class="input" id="dupNote" maxlength="300"></div>';
+    $$('[data-dupx]', m.el).forEach(b => b.addEventListener('click', () => {
+      const c = cands[Number(b.dataset.i)], note = $('#dupNote', m.el).value.trim();
+      err.classList.add('hidden'); busy(b, true);
+      const p = b.dataset.dupx === 'replaced' ? call('cancelReplacedBy', id, c.id, note).then(res => done(t('dupx_done_old', { o: res.cancelled, n: res.keep })))
+        : call('cancelAsDuplicate', id, c.id, note).then(res => done(t('dup_done', { n: res.keep })));
+      p.catch(er => { busy(b, false); fail(errMsg(er)); });
+    }));
+  }).catch(e => { $('#dupBody', m.el).innerHTML = emptyState('alert', errMsg(e)); });
+};
+Object.assign(I18N.ar, { dupx_title: 'مراجعة المكرر', dupx_intro: 'قارن النظام أصناف هذا الطلب ({n} صنف) مع طلبات {c} المفتوحة. راجع المطابقة ثم ألغِ المكرر — يُربط بالطلب الآخر ويُسجّل على الطلبين.',
+  dupx_none: 'ما فيه طلب آخر لنفس العيادة بنفس الأصناف', dupx_this: 'هذا الطلب', dupx_other: 'الطلب الآخر', dupx_m_exact: 'نفس الأصناف والكميات', dupx_m_covers: 'يغطي كل الأصناف', dupx_m_partial: 'تطابق جزئي',
+  dupx_newer: 'أحدث', dupx_older_tag: 'أقدم', dupx_go_old: 'إلغاء هذا الطلب (السابق) — يحل محله {n}', dupx_go_new: 'إلغاء هذا الطلب — يكمل المتبقي من {n}',
+  dupx_not_cover: 'الطلب الأحدث ما يغطي كل الأصناف بنفس الكمية — راجعه يدوياً', dupx_cant: 'هذا الطلب بدأ إرساله أو ما عاد مفتوحاً — ما يُلغى كمكرر', dupx_older: 'طلب أقدم بدون متبقٍ مرسل جزئياً',
+  dupx_done_old: 'أُلغي {o} كمكرر — يحل محله {n}', dupx_tag_exact: 'مكرر — نفس {n}', dupx_tag_cover: 'مكرر محتمل — {n} يغطيه', dupx_tag_h: 'طلب أحدث ({n}) لنفس العيادة فيه نفس الأصناف — اضغط للمراجعة',
+  ERR_DUP_NOT_COVERED: 'الطلب الأحدث ما يغطي كل الأصناف بنفس الكمية', ERR_DUP_NOT_NEWER: 'اختر طلباً أحدث من هذا', dup_btn: 'مكرر؟' });
+Object.assign(I18N.en, { dupx_title: 'Review duplicate', dupx_intro: 'The system compared this request’s items ({n}) with the open requests of {c}. Review the match, then cancel the duplicate — it is linked to the other request and recorded on both.',
+  dupx_none: 'No other request for this clinic has the same items', dupx_this: 'This request', dupx_other: 'Other request', dupx_m_exact: 'Same items and quantities', dupx_m_covers: 'Covers every item', dupx_m_partial: 'Partial match',
+  dupx_newer: 'Newer', dupx_older_tag: 'Older', dupx_go_old: 'Cancel this (older) request — replaced by {n}', dupx_go_new: 'Cancel this request — remaining sent from {n}',
+  dupx_not_cover: 'The newer request does not cover every item at the same quantity — review manually', dupx_cant: 'This request has started shipping or is no longer open — it can’t be cancelled as a duplicate', dupx_older: 'Older request with nothing left from a partial send',
+  dupx_done_old: '{o} cancelled as a duplicate — replaced by {n}', dupx_tag_exact: 'Duplicate — same as {n}', dupx_tag_cover: 'Possible duplicate — {n} covers it', dupx_tag_h: 'A newer request ({n}) for the same clinic has the same items — click to review',
+  ERR_DUP_NOT_COVERED: 'The newer request does not cover every item at the same quantity', ERR_DUP_NOT_NEWER: 'Pick a request newer than this one', dup_btn: 'Duplicate?' });
 /* مستهلك بديل: التموين يقترحه لصنف غير متوفر بعد اعتماد الطبيب، والطبيب يوافق أو يرفض */
 const SUB_PENDING = 'بانتظار الطبيب', SUB_OK = 'معتمد';
 function subTag(it, all) {
@@ -10508,7 +10544,7 @@ procCard=function(r) {
     mxTake(old,'.req-main>.check')+
     '<div class="mx-request-identity"><div class="mx-request-idline"><strong class="req-id">'+esc(r.id)+'</strong>'+badge(r.status,r)+'</div>'+
       whoLine(r)+'<div class="mx-request-meta">'+branchTag(r.branch)+'<span>'+icon('package','i-sm')+esc(t('items_count',{n:r.itemCount||0}))+'</span><span>'+icon('clock','i-sm')+esc(relTime(r.submittedAt||r.date))+'</span></div>'+
-      '<div class="mx-request-tags">'+typeTag(r.type,r.exempt)+bdTag(r)+arrivedTag(r)+noteTags(r)+'</div></div>'+
+      '<div class="mx-request-tags">'+typeTag(r.type,r.exempt)+bdTag(r)+arrivedTag(r)+(typeof dupTag==='function'?dupTag(r):'')+noteTags(r)+'</div></div>'+
     '<div class="mx-request-route">'+mxJourney(r)+shipTrack(r)+'</div>'+
     '<button type="button" class="btn btn-primary mx-detail-button" data-act="detail" data-id="'+esc(r.id)+'">'+esc(t('details'))+icon('chevr','i-sm flip')+'</button></div>'+
     (r.slaLate?slaTag(r):'')+cancelBox(r)+(actions?actions.outerHTML:'')+(expanded?expanded.outerHTML:'')+'</article>';

@@ -3552,6 +3552,46 @@ test('option B: cancel the new request as a duplicate — the remaining keeps sh
   assert.equal(full.items.find(i => i.item === 'DENTAL FLOSS').remainingQty, 7);
 });
 
+test('duplicates: an older unsent request whose items a newer request covers is flagged, compared, then cancelled and linked to the newer one', () => {
+  const { api, login, gas } = boot();
+  const n = login('سارة', '1111'), p = login('علي', '3333');
+  const mk = items => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. خالد', type: 'شهري', items }).id;
+  const old = mk([{ name: 'PROPHY PASTE', qty: 4 }, { name: 'DENTAL FLOSS', qty: 10 }]);
+  const lone = mk([{ name: 'MICRO BRUSH FINE', qty: 2 }]);
+  const neu = mk([{ name: 'DENTAL FLOSS', qty: 10 }, { name: 'PROPHY PASTE', qty: 4 }]);
+  const partial = mk([{ name: 'DENTAL FLOSS', qty: 3 }]);
+  // البطاقة: السابق عليه شارة «مكرر» مربوطة بالأحدث المطابق تماماً
+  const list = api(p, 'getRequests', {});
+  assert.deepEqual(list.find(x => x.id === old).dupBy, { id: neu, match: 'exact' });
+  assert.equal(list.find(x => x.id === neu).dupBy, null);
+  assert.equal(list.find(x => x.id === lone).dupBy, null);
+  // المراجعة: المطابقة والمقارنة صنفاً صنفاً
+  const f = api(p, 'findDuplicates', old);
+  assert.ok(f.canCancel);
+  const c = f.candidates.find(x => x.id === neu);
+  assert.equal(c.match, 'exact'); assert.ok(c.newer); assert.equal(c.same.length, 2);
+  const cp = f.candidates.find(x => x.id === partial);
+  assert.equal(cp.match, 'partial'); assert.deepEqual(cp.less.map(x => x.item), ['DENTAL FLOSS']);
+  throwsCode(() => api(n, 'cancelReplacedBy', old, neu, ''), 'ERR_FORBIDDEN');
+  throwsCode(() => api(p, 'cancelReplacedBy', old, '', ''), 'ERR_LINK_REQUIRED');
+  throwsCode(() => api(p, 'cancelReplacedBy', neu, old, ''), 'ERR_DUP_NOT_NEWER');
+  throwsCode(() => api(p, 'cancelReplacedBy', old, partial, ''), 'ERR_DUP_NOT_COVERED:items=PROPHY%20PASTE|DENTAL%20FLOSS');
+  const res = api(p, 'cancelReplacedBy', old, neu.toLowerCase(), 'رفعته الممرضة مرة ثانية');
+  assert.deepEqual([res.cancelled, res.keep], [old, neu]);
+  const r = rows(gas, 'Requests').find(x => x.RequestID === old);
+  assert.equal(r.Status, 'ملغي'); assert.equal(r.DuplicateOf, neu);
+  assert.match(r.CancelReason, new RegExp('^مكرر — حلّ محله الطلب الأحدث ' + neu));
+  assert.ok(api(n, 'getRequestDetail', neu).comments.some(x => x.message.includes('الطلب السابق ' + old + ' أُلغي لأنه مكرر')));
+  assert.equal(api(p, 'getRequests', {}).find(x => x.id === neu).status !== 'ملغي', true);
+  // بدأ شحنه → ما يُلغى كمكرر
+  const d = login('د. خالد', '4444');
+  const o2 = mk([{ name: 'PROPHY PASTE', qty: 1 }]), n2 = mk([{ name: 'PROPHY PASTE', qty: 1 }]);
+  api(d, 'doctorReview', o2, 'اعتمد', '', [], [{ item: 'PROPHY PASTE', qty: 1 }]);
+  api(p, 'dispatchItems', o2, [{ name: 'PROPHY PASTE', qty: 1 }]);
+  assert.equal(api(p, 'getRequests', {}).find(x => x.id === o2).dupBy, null);
+  assert.throws(() => api(p, 'cancelReplacedBy', o2, n2, ''));
+});
+
 test('cancel the remaining of a partially sent request with a reason, linked to the new request that carries it', () => {
   const { api, login, gas } = boot();
   const n = login('سارة', '1111'), p = login('علي', '3333'), d = login('د. خالد', '4444');

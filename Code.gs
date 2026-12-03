@@ -751,6 +751,8 @@ const API_ = {
   bulkUpdateStatus:          { screens: ['procurement'], fn: bulkUpdateStatus_ },
   cancelRequests:            { screens: ['procurement'], fn: cancelRequests_ },
   cancelAsDuplicate:         { screens: ['procurement', 'admin'], fn: cancelAsDuplicate_ },
+  findDuplicates:            { screens: ['procurement', 'admin'], fn: findDuplicates_ },
+  cancelReplacedBy:          { screens: ['procurement', 'admin'], fn: cancelReplacedBy_ },
   getProcOwners:             { screens: MGMT_SCREENS, fn: getProcOwners_ },
   getDoctorRequests:         { screens: ['doctor', 'branch'], fn: getDoctorRequests_ },
   getDoctorReviewContext:    { screens: ['doctor', 'procurement'].concat(MGMT), fn: function (user, id) { return { priceAccess: priceVisible_() ? 'all' : 'none', items: getRequestItemsWithCatalog_(user, id) }; } },
@@ -2974,6 +2976,7 @@ function queryRequests_(filters) {
     r.openComplaints = rc.open[r.id] || 0;
     Object.assign(r, arrivalOf_(r.id, st.ships));
     r.openIssues = riOpenIndex_()[r.id] || 0;
+    r.dupBy = dupIndex_()[r.id] || null; // مكرر محتمل: طلب أحدث لنفس العيادة يغطي أصنافه
     const sb = statusByIndex_()[r.id];
     if (sb && sb._last) r.lastBy = sb._last; // آخر من حدّث الحالة (التموين: أحمد / وائل …)
     // شحنة وصل بوكسها الفرع ولم تُستلم بعد → «وصل الفرع»
@@ -5210,6 +5213,120 @@ function cancelAsDuplicate_(user, newId, oldId, note) {
     logAction_(oldId, m, user.name);
   });
   return { cancelled: newId, keep: oldId, lines: lines };
+}
+
+/*
+ * المكررات: طلب سابق ما أُرسل منه شيء، وجاء بعده طلب أحدث لنفس العيادة والفرع فيه نفس الأصناف (بنفس الكمية أو أكثر)
+ * → السابق «مكرر محتمل»: التموين يراجع المقارنة ثم يلغيه كمكرر مربوط بالجديد.
+ */
+const DUP_OPEN_ = [ST.NEW, ST.REVIEW, ST.APPROVED, ST.PREP, ST.VENDOR_WAIT, ST.VENDOR_RECV];
+function dupItems_(rows) {
+  const o = {};
+  (rows || []).forEach(function (r) {
+    if (str_(r.SubstituteOf) || str_(r.ReturnID)) return;
+    const q = targetQty_(r);
+    if (q > 0) o[str_(r.ItemName)] = (o[str_(r.ItemName)] || 0) + q;
+  });
+  return o;
+}
+/** مقارنة أصناف السابق (a) بالجديد (b): exact = نفس الأصناف والكميات، covers = كل أصناف السابق موجودة بنفس الكمية أو أكثر */
+function dupCompare_(a, b) {
+  const same = [], more = [], less = [], onlyOld = [], onlyNew = [];
+  Object.keys(a).forEach(function (n) {
+    if (!(n in b)) onlyOld.push({ item: n, qty: a[n] });
+    else if (b[n] === a[n]) same.push({ item: n, qty: a[n] });
+    else (b[n] > a[n] ? more : less).push({ item: n, oldQty: a[n], newQty: b[n] });
+  });
+  Object.keys(b).forEach(function (n) { if (!(n in a)) onlyNew.push({ item: n, qty: b[n] }); });
+  const match = !Object.keys(a).length ? 'none' : !onlyOld.length && !less.length ? (!more.length && !onlyNew.length ? 'exact' : 'covers') : same.length + more.length + less.length ? 'partial' : 'none';
+  return { match: match, same: same, more: more, less: less, onlyOld: onlyOld, onlyNew: onlyNew };
+}
+/** n أحدث من o؟ (نفس اللحظة: الرقم الأكبر) */
+function dupNewer_(n, o) { const a = toMs_(n.date), b = toMs_(o.date); return a > b || (a === b && str_(n.id) > str_(o.id)); }
+function dupOpenOld_(r) { return DUP_OPEN_.indexOf(r.status) !== -1 && !(shipItemsIndex_()[r.id] || []).length && !str_(r.duplicateOf); }
+/** فهرس: لكل طلب سابق مفتوح بدون شحنات → أحدث طلب يغطي أصنافه (للبطاقة: شارة «مكرر») */
+function dupIndex_() {
+  if (MEMO_.dupIdx) return MEMO_.dupIdx;
+  const byReq = itemsByRequest_(), out = {}, im = {};
+  const itemsOf = function (id) { return im[id] || (im[id] = dupItems_(byReq[id])); };
+  const reqs = requestRows_().map(mapRequest_).filter(function (r) { return !isOff_(r.status); });
+  const byClinic = {};
+  reqs.forEach(function (r) { const k = r.clinic + '|' + r.branch; (byClinic[k] = byClinic[k] || []).push(r); });
+  Object.keys(byClinic).forEach(function (k) {
+    const list = byClinic[k];
+    if (list.length < 2) return;
+    list.forEach(function (o) {
+      if (!dupOpenOld_(o)) return;
+      const a = itemsOf(o.id), ak = Object.keys(a);
+      if (!ak.length) return;
+      let best = null;
+      list.forEach(function (n) {
+        if (n.id === o.id || !dupNewer_(n, o)) return;
+        const b = itemsOf(n.id);
+        if (!ak.every(function (x) { return b[x] >= a[x]; })) return; // فحص سريع قبل المقارنة الكاملة
+        const c = dupCompare_(a, b);
+        if (c.match !== 'exact' && c.match !== 'covers') return;
+        if (!best || (c.match === 'exact' && best.match !== 'exact') || (c.match === best.match && toMs_(n.date) > best.ms)) best = { id: n.id, match: c.match, ms: toMs_(n.date) };
+      });
+      if (best) out[o.id] = { id: best.id, match: best.match };
+    });
+  });
+  return (MEMO_.dupIdx = out);
+}
+/** نافذة المراجعة: مقارنة الطلب بكل طلبات نفس العيادة المفتوحة (الأحدث: يُلغى هذا ويحل محله؛ الأقدم المرسل جزئياً: يُلغى هذا ويكمل القديم) */
+function findDuplicates_(user, requestId) {
+  resetMemo_();
+  const f = findRequest_(str_(requestId)), r = mapRequest_(f.row);
+  if (!canSee_(user, r)) throw new Error('ERR_FORBIDDEN');
+  const byReq = itemsByRequest_(), mine = dupItems_(byReq[r.id]);
+  const cands = requestRows_().map(mapRequest_).filter(function (x) { return x.id !== r.id && x.clinic === r.clinic && x.branch === r.branch && !isOff_(x.status) && canSee_(user, x); })
+    .map(function (x) {
+      const newer = dupNewer_(x, r);
+      const c = newer ? dupCompare_(mine, dupItems_(byReq[x.id])) : dupCompare_(dupItems_(byReq[x.id]), mine);
+      const st = shipState_(x, byReq[x.id] || []);
+      return Object.assign({ id: x.id, date: x.date, status: x.status, type: x.type, doctor: x.doctor, nurse: x.nurse, newer: newer, sentQty: st.sentQty, remainingQty: st.remainingQty,
+        remaining: st.items.filter(function (i) { return i.remainingQty > 0; }).map(function (i) { return i.item; }) }, c);
+    }).filter(function (x) { return x.match !== 'none'; })
+    .sort(function (x, y) { const w = { exact: 0, covers: 1, partial: 2 }; return (w[x.match] - w[y.match]) || (toMs_(y.date) - toMs_(x.date)); });
+  return { id: r.id, clinic: r.clinic, branch: r.branch, date: r.date, status: r.status, canCancel: dupOpenOld_(r), items: Object.keys(mine).map(function (n) { return { item: n, qty: mine[n] }; }), candidates: cands.slice(0, 12) };
+}
+/** إلغاء السابق كمكرر: الطلب الأحدث (keepId) يحل محله — يُشترط أنه يغطي كل أصنافه بنفس الكمية أو أكثر */
+function cancelReplacedBy_(user, oldId, keepId, note) {
+  oldId = str_(oldId); keepId = str_(keepId).toUpperCase().replace(/\s+/g, '');
+  if (keepId && !/^REQ-/.test(keepId)) keepId = 'REQ-' + keepId.replace(/^-+/, '');
+  note = clean_(note, 300);
+  if (!keepId) throw new Error('ERR_LINK_REQUIRED');
+  if (keepId === oldId.toUpperCase()) throw new Error('ERR_LINK_SAME');
+  let items = [];
+  withLock_(function () {
+    resetMemo_();
+    const o = mapRequest_(findRequest_(oldId).row);
+    if (!canSee_(user, o)) throw new Error('ERR_FORBIDDEN');
+    if (DUP_OPEN_.indexOf(o.status) === -1) throw new Error('ERR_BAD_TRANSITION');
+    if ((shipItemsIndex_()[o.id] || []).length) throw new Error('ERR_HAS_SHIPMENTS');
+    const kRow = read_('Requests').rows.filter(function (r) { return str_(r.RequestID).toUpperCase() === keepId; })[0];
+    if (!kRow) throw new Error('ERR_LINK_NOT_FOUND');
+    const k = mapRequest_(kRow);
+    if (k.clinic !== o.clinic || k.branch !== o.branch) throw new Error('ERR_LINK_OTHER_CLINIC');
+    if (isOff_(k.status)) throw new Error('ERR_LINK_CANCELLED');
+    if (!dupNewer_(k, o)) throw new Error('ERR_DUP_NOT_NEWER');
+    const byReq = itemsByRequest_(), c = dupCompare_(dupItems_(byReq[o.id]), dupItems_(byReq[k.id]));
+    if (c.match !== 'exact' && c.match !== 'covers') throw new Error('ERR_DUP_NOT_COVERED:items=' + c.onlyOld.map(function (x) { return x.item; }).concat(c.less.map(function (x) { return x.item; })).map(encodeURIComponent).join('|'));
+    items = c.same.concat(c.more).map(function (x) { return x.item + ' ×' + (x.qty || x.oldQty); });
+    keepId = k.id; oldId = o.id;
+  });
+  const res = cancelRequests_(user, [oldId], 'مكرر — حلّ محله الطلب الأحدث ' + keepId + (note ? ': ' + note : ''));
+  if (!res.cancelled.length) throw new Error((res.skipped[0] && res.skipped[0].reason) || 'ERR_BAD_TRANSITION');
+  withLock_(function () {
+    resetMemo_();
+    const t = tableWithCols_('Requests');
+    const row = t.rows.filter(function (r) { return str_(r.RequestID) === oldId; })[0];
+    if (row) setCells_(t, row, { DuplicateOf: keepId });
+    const m = '🔗 الطلب السابق ' + oldId + ' أُلغي لأنه مكرر — هذا الطلب يحل محله: ' + items.join('، ');
+    append_('Comments', { Timestamp: new Date(), RequestID: keepId, Author: user.name, Role: user.role, Message: m });
+    logAction_(keepId, m, user.name);
+  });
+  return { cancelled: oldId, keep: keepId, items: items };
 }
 
 /** مسؤولو التموين لكل قسم (من «القسم» في حساب موظف التموين) — لعنوان قوائم المتابعة: الأسنان / الجلدية / عام */

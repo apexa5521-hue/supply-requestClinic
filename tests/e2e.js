@@ -1242,6 +1242,27 @@ function log(msg) { console.log('  ✔ ' + msg); }
   await page.keyboard.press('Escape');
   await logout(page);
 
+  // ---------- المكرر: طلب سابق قيد التجهيز وجاء بعده طلب بنفس الأصناف → شارة «مكرر» ومقارنة ثم إلغاء السابق مربوطاً بالجديد ----------
+  await login(page, 'سارة', '1111');
+  const [dOld, dNew] = await page.evaluate(async () => {
+    const mk = () => call('createRequest', { clinic: 'Sterilization', branch: 'عنيزة', type: 'شهري', items: [{ name: 'MICRO BRUSH FINE', qty: 5 }, { name: 'Etchant Blue Tip', qty: 2 }] }).then(r => r.id);
+    const a = await mk(); const b = await mk(); return [a, b];
+  });
+  await logout(page);
+  await login(page, 'علي', '3333');
+  await openView(page, 'requests');
+  await page.click('.chip[data-g="all"]');
+  await page.waitForSelector('.req[data-rid="' + dOld + '"] .dup-tag');
+  expect((await page.textContent('.req[data-rid="' + dOld + '"] .dup-tag')).includes(dNew) && !(await page.$('.req[data-rid="' + dNew + '"] .dup-tag')), 'the older request is flagged «duplicate» of the newer one with the same items');
+  await page.click('.req[data-rid="' + dOld + '"] .dup-tag');
+  await page.waitForSelector('.modal [data-dupx="replaced"]');
+  expect((await page.textContent('.modal .dup-cand')).includes('نفس الأصناف والكميات') && await page.locator('.modal .dup-cmp tr.ok').count() === 2, 'review window compares the items side by side (exact match)');
+  await shot(page, 'duplicate-review');
+  await page.click('.modal [data-dupx="replaced"]');
+  expect(await toastHas(page, 'أُلغي ' + dOld + ' كمكرر'), 'older request cancelled as a duplicate, linked to the newer one');
+  expect(await page.evaluate(id => { const t = __gas.dump('Requests'), h = t[0]; const r = t.find(x => x[0] === id); return r[h.indexOf('Status')] + '|' + r[h.indexOf('DuplicateOf')]; }, dOld) === 'ملغي|' + dNew, 'status cancelled and DuplicateOf = the newer request');
+  await logout(page);
+
   // ---------- حالة كل صنف داخل الطلبية + التراجع عن خطوة بالسبب ----------
   await login(page, 'سارة', '1111');
   const stId = await page.evaluate(() => call('createRequest', { clinic: 'Sterilization', branch: 'الرياض', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 2 }, { name: 'DENTAL FLOSS', qty: 4 }] }).then(r => r.id));

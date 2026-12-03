@@ -225,6 +225,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .badge.live .dot { box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone) 60%, transparent); animation: pulse 1.8s var(--ease) infinite; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone) 55%, transparent); } 70%, 100% { box-shadow: 0 0 0 6px transparent; } }
 .tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 7px; font-size: 12px; font-weight: 600; background: var(--surface-3); color: var(--text-2); }
+.dup-tag { border: 1px solid color-mix(in srgb, var(--tone) 45%, transparent); background: color-mix(in srgb, var(--tone) 12%, transparent); color: var(--tone); cursor: pointer; font-family: inherit; }
+.dup-tag:hover { background: color-mix(in srgb, var(--tone) 20%, transparent); }
+.dup-cand { border-inline-start: 4px solid var(--tone); }
+.dup-cmp tr.ok td:first-child { color: var(--t-green); } .dup-cmp tr.bad td { color: var(--t-red); } .dup-cmp tr.extra td { color: var(--text-3); }
 .tag.emergency { background: color-mix(in srgb, var(--t-red) 13%, transparent); color: var(--t-red); }
 .tag .i { width: 13px; height: 13px; }
 .tag.late { background: color-mix(in srgb, var(--t-red) 13%, transparent); color: var(--t-red); }
