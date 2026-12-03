@@ -1646,8 +1646,7 @@ function log(msg) { console.log('  ✔ ' + msg); }
     const x = (await __api(null, 'login', ['ممرضة مشت', '7171'])).token;
     // د. نورة بلا حساب: يُشحن بدون مراجعة الطبيب (كلمة سر د. خالد تتغير في اختبار سابق)
     const id = (await __api(x, 'createRequest', [{ clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 7 }] }])).id;
-    const p = (await __api(null, 'login', ['علي', '3333'])).token;
-    await __api(p, 'dispatchItems', [id, ['PROPHY PASTE']]);
+    // حالة «وصل الفرع · بحاجة استلام» مغطاة في اختبار الوحدة — هنا طلب معلّق قبل الشحن
     await __api(adm, 'deleteUser', ['ممرضة مشت']);
     return id;
   });
