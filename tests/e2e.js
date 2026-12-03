@@ -1661,6 +1661,8 @@ function log(msg) { console.log('  ✔ ' + msg); }
   await page.click('.modal #raOk');
   expect(await toastHas(page, 'أُسند ' + raId + ' إلى سارة'), 'stuck request assigned to another nurse');
   expect(await page.evaluate(id => { const t = __gas.dump('Requests'), h = t[0]; const r = t.find(x => x[0] === id); return r[h.indexOf('Nurse')] + '|' + r[h.indexOf('TransferredFrom')]; }, raId) === 'سارة|ممرضة مشت', 'request now belongs to the new nurse, transferred-from kept');
+  await openView(page, 'users');
+  await page.waitForSelector('#uTable table');
   // مدير فرع: الأدمن يحدد فرعه، وهو يرى فرعه فقط (مشاهدة)
   await page.click('[data-act="userNew"]');
   await page.fill('#uName', 'مدير جدة');
