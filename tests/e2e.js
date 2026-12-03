@@ -1245,18 +1245,18 @@ function log(msg) { console.log('  ✔ ' + msg); }
   // ---------- المكرر: طلب سابق قيد التجهيز وجاء بعده طلب بنفس الأصناف → شارة «مكرر» ومقارنة ثم إلغاء السابق مربوطاً بالجديد ----------
   await login(page, 'سارة', '1111');
   const [dOld, dNew] = await page.evaluate(async () => {
-    const mk = () => call('createRequest', { clinic: 'Sterilization', branch: 'جدة', type: 'شهري', items: [{ name: 'MICRO BRUSH FINE', qty: 5 }, { name: 'Etchant Blue Tip', qty: 2 }] }).then(r => r.id);
-    const a = await mk(); const b = await mk(); return [a, b];
+    const mk = q => call('createRequest', { clinic: 'Sterilization', branch: 'جدة', type: 'شهري', items: [{ name: 'MICRO BRUSH FINE', qty: q }, { name: 'Etchant Blue Tip', qty: 2 }] }).then(r => r.id);
+    const a = await mk(5); const b = await mk(6); return [a, b];
   });
   await logout(page);
   await login(page, 'علي', '3333');
   await openView(page, 'requests');
   await page.click('.chip[data-g="all"]');
   await page.waitForSelector('.req[data-rid="' + dOld + '"] .dup-tag');
-  expect((await page.textContent('.req[data-rid="' + dOld + '"] .dup-tag')).includes(dNew) && !(await page.$('.req[data-rid="' + dNew + '"] .dup-tag')), 'the older request is flagged «duplicate» of the newer one with the same items');
+  expect(dOld !== dNew && (await page.textContent('.req[data-rid="' + dOld + '"] .dup-tag')).includes(dNew) && !(await page.$('.req[data-rid="' + dNew + '"] .dup-tag')), 'the older request is flagged «duplicate» of the newer one with the same items');
   await page.click('.req[data-rid="' + dOld + '"] .dup-tag');
   await page.waitForSelector('.modal [data-dupx="replaced"]');
-  expect((await page.textContent('.modal .dup-cand')).includes('نفس الأصناف والكميات') && await page.locator('.modal .dup-cmp tr.ok').count() === 2, 'review window compares the items side by side (exact match)');
+  expect((await page.textContent('.modal .dup-cand')).includes('يغطي كل الأصناف') && await page.locator('.modal .dup-cmp tr.ok').count() === 2, 'review window compares the items side by side (newer covers every item)');
   await shot(page, 'duplicate-review');
   await page.click('.modal [data-dupx="replaced"]');
   expect(await toastHas(page, 'أُلغي ' + dOld + ' كمكرر'), 'older request cancelled as a duplicate, linked to the newer one');
