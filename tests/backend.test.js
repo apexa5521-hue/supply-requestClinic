@@ -1223,6 +1223,44 @@ test('setup steps are independent: one failing step does not block the TEST101 t
   assert.equal(rows(gas, 'ItemsCatalog').filter(r => /TEST101$/.test(r.ItemName)).length, 8, 're-running does not duplicate');
 });
 
+test('«sourcing a supplier» item status (not in our store) needs no order; Excel import checks every line, saves nothing on error, groups by supplier and sets «awaiting supplier»', () => {
+  const { api, login, gas } = boot();
+  const n = login('سارة', '1111'), p = login('علي', '3333'), d = login('د. خالد', '4444');
+  const mk = items => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. خالد', type: 'شهري', items }).id;
+  const a = mk([{ name: 'PROPHY PASTE', qty: 3 }, { name: 'DENTAL FLOSS', qty: 5 }]);
+  const b = mk([{ name: 'MICRO BRUSH FINE', qty: 2 }]);
+  api(d, 'doctorReview', a, 'اعتمد', '', []); api(d, 'doctorReview', b, 'اعتمد', '', []);
+  // نبحث عن مورد: بدون طلبية — والطلب «قيد التجهيز»
+  const full = api(p, 'setItemsStatus', a, ['DENTAL FLOSS', 'PROPHY PASTE'], 'جاري البحث عن مورد');
+  assert.equal(full.items.find(i => i.item === 'DENTAL FLOSS').itemStatus, 'جاري البحث عن مورد');
+  assert.equal(full.request.status, 'قيد التجهيز');
+  assert.deepEqual(api(p, 'getRequests', {}).find(x => x.id === a).sourcing.map(x => x.item + '×' + x.qty).sort(), ['DENTAL FLOSS×5', 'PROPHY PASTE×3']);
+  const day = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10);
+  const ordersBefore = rows(gas, 'ExtOrders').length;
+  // خطأ في سطرين → ما يُحفظ شيء، والأخطاء بأرقام الأسطر
+  const bad = api(p, 'extOrderImport', [
+    { line: 2, requestId: a, item: 'dental floss', qty: 5, supplier: 'مورد أ', contact: '0501112222', expected: day },
+    { line: 3, requestId: a, item: 'PROPHY PASTE', qty: 3, supplier: 'مورد أ', contact: '05', expected: day },
+    { line: 4, requestId: b, item: 'NOPE', qty: 1, supplier: 'مورد ب', contact: '0503334444', expected: day },
+    { line: 5, requestId: a, item: 'DENTAL FLOSS', qty: 1, supplier: 'مورد ب', contact: '0503334444', expected: day }]);
+  assert.equal(bad.ok, false);
+  assert.deepEqual(bad.errors.map(x => x.line + ':' + x.code), ['3:ERR_CONTACT_REQUIRED', '4:ERR_ITEM_NOT_IN_REQUEST', '5:ERR_DUP_LINE']);
+  assert.equal(rows(gas, 'ExtOrders').length, ordersBefore, 'nothing saved');
+  throwsCode(() => api(n, 'extOrderImport', [{ requestId: a }]), 'ERR_FORBIDDEN');
+  // سليم: مورد أ (سطران لطلبين) + مورد ب → طلبيتان مرسلتان، والأصناف «بانتظار المندوب»
+  const ok = api(p, 'extOrderImport', [
+    { line: 2, requestId: a.toLowerCase(), item: 'dental floss', qty: 5, supplier: 'مورد أ', contact: '0501112222', expected: day, notes: 'دفعة الأسبوع' },
+    { line: 3, requestId: b, item: 'MICRO BRUSH FINE', qty: 2, supplier: 'مورد أ', contact: '050 111 2222', expected: day },
+    { line: 4, requestId: a, item: 'PROPHY PASTE', qty: 3, supplier: 'مورد ب', contact: '0503334444', expected: day }]);
+  assert.ok(ok.ok); assert.equal(ok.orders.length, 2); assert.equal(ok.requests, 2);
+  const eo = rows(gas, 'ExtOrders').filter(o => ok.orders.includes(o.OrderID));
+  assert.ok(eo.every(o => o.Status === 'أُرسل للمندوب' && o.Contact && o.ExpectedAt), 'sent with phone and date');
+  assert.equal(rows(gas, 'ExtOrderItems').filter(x => x.OrderID === eo.find(o => o.Supplier === 'مورد أ').OrderID).length, 2, 'same supplier + phone + date = one order');
+  const fa = api(p, 'getRequestItemsFull', a), fb = api(p, 'getRequestItemsFull', b);
+  assert.deepEqual([fa.items.find(i => i.item === 'DENTAL FLOSS').itemStatus, fa.items.find(i => i.item === 'PROPHY PASTE').itemStatus, fb.items[0].itemStatus], ['بانتظار المندوب', 'بانتظار المندوب', 'بانتظار المندوب']);
+  assert.deepEqual(api(p, 'getRequests', {}).find(x => x.id === a).sourcing, []);
+});
+
 test('item statuses inside a request + undo a wrong shipment / status step with a reason, logged for quality', () => {
   const { api, login, gas } = boot();
   const n = login('سارة', '1111'), p = login('علي', '3333'), d = login('د. خالد', '4444'), q = login('منى', '5555');
@@ -2555,7 +2593,8 @@ test('order month: a monthly request raised in the window (15 Jan) is February�
 test('late monthly: a monthly request raised outside the window (15–20) is flagged late; inside the window and emergencies are not', () => {
   const { api, login, gas, ctx } = boot();
   const n = login('سارة', '1111'), p = login('علي', '3333');
-  const mk = (type, at) => { const id = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type, items: [{ name: 'PROPHY PASTE', qty: 1 + Math.floor(Math.random() * 50) }] }).id;
+  let q = 0; // كمية مختلفة لكل طلب: نفس الطلب المتطابق يُعامل كتكرار ويرجع نفس الرقم
+  const mk = (type, at) => { const id = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type, items: [{ name: 'PROPHY PASTE', qty: ++q }] }).id;
     const t = gas.ss.getSheetByName('Requests'), H = t._data[0]; t._data.find(r => r[0] === id)[H.indexOf('SubmittedAt')] = new Date(at); ctx.onEdit({ range: { getSheet: () => t } }); return id; };
   const inWin = mk('شهري', '2027-01-16T08:00:00Z'), after = mk('شهري', '2027-01-22T08:00:00Z'), before = mk('شهري', '2027-02-03T08:00:00Z'), em = mk('طارئ', '2027-01-22T08:00:00Z');
   const by = Object.fromEntries(api(p, 'getRequests', {}).map(r => [r.id, r]));

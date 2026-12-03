@@ -1292,6 +1292,30 @@ function log(msg) { console.log('  ✔ ' + msg); }
   expect(await toastHas(page, 'سُجّلت الطلبية الخارجية'), 'order recorded and the item status updated automatically');
   await page.waitForFunction(id => (document.querySelector('#exp-' + id + ' .item-st[data-item="DENTAL FLOSS"]') || {}).value === 'بانتظار المندوب', stId, { timeout: 15000 });
   expect(await page.inputValue('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]') === 'بانتظار المندوب' && await page.inputValue('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]') === '', 'each item keeps its own status');
+  // «جاري البحث عن مورد»: صنف غير متوفر بمستودعنا — بدون طلبية، وشارة على البطاقة
+  await openSt();
+  await page.selectOption('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]', 'جاري البحث عن مورد');
+  await page.waitForFunction(id => /نبحث له عن مورد/.test((document.querySelector('[data-rid="' + id + '"]') || {}).textContent || ''), stId, { timeout: 15000 });
+  expect(!(await page.$('.modal #eqOk')) && await page.inputValue('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]') === 'جاري البحث عن مورد', '«sourcing a supplier» is set without an order and the card shows it');
+  // ثم اتفقوا مع المورد: «بانتظار المندوب» → النافذة → رفع ملف Excel بدل التعبئة اليدوية
+  await openSt();
+  await page.selectOption('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]', 'بانتظار المندوب');
+  await page.waitForSelector('.modal #eqxUp');
+  {
+    const day = new Date(Date.now() + 6 * 864e5).toISOString().slice(0, 10);
+    const b64 = await page.evaluate(([id, d]) => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]);
+      fr.readAsDataURL(xlsxBook([{ name: 'x', head: EQX_HEAD(), rows: [[id, 'PROPHY PASTE', 2, 'مورد إكسل', '0509998888', d, 'من الملف']] }])); }), [stId, day]);
+    const fp = path.join(OUT, 'ext-orders-upload.xlsx'); fs.writeFileSync(fp, Buffer.from(b64, 'base64'));
+    const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('.modal #eqxUp')]);
+    await fc.setFiles(fp);
+    await page.waitForSelector('.modal #eqxOk');
+    expect((await page.textContent('.modal .eqx-tbl')).includes('مورد إكسل'), 'the Excel lines are previewed before saving');
+    await shot(page, 'ext-order-excel');
+    await page.click('.modal #eqxOk');
+    expect(await toastHas(page, 'تسجلت 1 طلبية خارجية'), 'Excel upload records the external order');
+    await page.waitForFunction(id => (document.querySelector('#exp-' + id + ' .item-st[data-item="PROPHY PASTE"]') || {}).value === 'بانتظار المندوب', stId, { timeout: 15000 });
+    expect(await page.evaluate(() => __gas.dump('ExtOrders').some(r => r.includes('مورد إكسل') && r.includes('0509998888'))), 'order saved with supplier and phone from the file');
+  }
   await openSt();
   await page.selectOption('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]', 'قيد التجهيز');
   await page.waitForSelector('.modal #rvReason');

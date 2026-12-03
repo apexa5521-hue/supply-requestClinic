@@ -726,6 +726,7 @@ const API_ = {
   deleteExtOrder:            { screens: ['procurement'], fn: deleteExtOrder_ },
   extOrderStatus:            { screens: ['procurement'], fn: extOrderStatus_ },
   extOrderQuick:             { screens: ['procurement'], fn: extOrderQuick_ },
+  extOrderImport:            { screens: ['procurement'], fn: extOrderImport_ },
   extOrderRfq:               { screens: ['procurement'], fn: extOrderRfq_ },
   adminRestoreRequest:       { screens: ['admin'], fn: adminRestoreRequest_ },
   getDeletedRequests:        { screens: ['admin'], fn: getDeletedRequests_ },
@@ -2976,6 +2977,8 @@ function queryRequests_(filters) {
     r.openComplaints = rc.open[r.id] || 0;
     Object.assign(r, arrivalOf_(r.id, st.ships));
     r.openIssues = riOpenIndex_()[r.id] || 0;
+    // أصناف «جاري البحث عن مورد» (غير متوفرة بمستودعنا): شارة على البطاقة + قالب Excel للطلبيات الخارجية
+    r.sourcing = st.items.filter(function (i) { return i.itemStatus === IT_SOURCING_ && i.remainingQty > 0 && !i.rejected; }).map(function (i) { return { item: i.item, qty: i.remainingQty }; });
     r.dupBy = dupIndex_()[r.id] || null; // مكرر محتمل: طلب أحدث لنفس العيادة يغطي أصنافه
     const sb = statusByIndex_()[r.id];
     if (sb && sb._last) r.lastBy = sb._last; // آخر من حدّث الحالة (التموين: أحمد / وائل …)
@@ -5449,7 +5452,9 @@ function dispatchItems_(user, requestId, lines, box) {
 /* =====================================================================
  *  حالة كل صنف داخل الطلبية + التراجع عن خطوة (مع السبب) وسجل التراجعات
  * ===================================================================== */
-const ITEM_ST = [ST.PREP, ST.VENDOR_WAIT, ST.VENDOR_RECV]; // قيد التجهيز ← بانتظار المندوب ← استلم المندوب (ثم الإرسال بالشحنات)
+// صنف غير متوفر في مستودعنا: التموين يبحث عن مورد خارجي (قبل الاتفاق معه) — حالة صنف فقط، الطلب يبقى «قيد التجهيز»
+const IT_SOURCING_ = 'جاري البحث عن مورد';
+const ITEM_ST = [ST.PREP, IT_SOURCING_, ST.VENDOR_WAIT, ST.VENDOR_RECV]; // قيد التجهيز ← جاري البحث عن مورد ← بانتظار المندوب ← استلم المندوب (ثم الإرسال بالشحنات)
 
 function addReversal_(user, requestId, scope, from, to, reason, details) {
   append_('Reversals', { Timestamp: new Date(), RequestID: str_(requestId), User: user.name, Role: user.role, Scope: scope,
@@ -6198,6 +6203,59 @@ function extOrderQuick_(user, p) {
     if (p.setRequest) bulkUpdateStatus_(user, [reqId], ST.VENDOR_WAIT);
   } finally { EXT_BYPASS_ = false; }
   return { orderId: id, orders: getExtOrders_(user) };
+}
+/**
+ * رفع الطلبيات الخارجية من Excel: كل سطر = رقم الطلب، الصنف، العدد، المورد/المندوب، الجوال، التاريخ المتوقع، ملاحظات.
+ * يُفحص كل سطر أولاً — لو فيه خطأ واحد ما يُحفظ شيء وتُرجع الأخطاء بأرقام الأسطر.
+ * السليم: الأسطر تُجمع لكل (مورد + جوال + تاريخ) في طلبية واحدة «مرسلة»، وأصنافها تصير «بانتظار المندوب».
+ */
+function extOrderImport_(user, rows) {
+  rows = Array.isArray(rows) ? rows.slice(0, 500) : [];
+  if (!rows.length) throw new Error('ERR_REQUIRED');
+  resetMemo_();
+  const byReq = itemsByRequest_(), reqs = {}, errors = [], groups = {}, order = [], seen = {};
+  rows.forEach(function (x, i) {
+    const line = Number(x.line) || i + 2, err = function (code, extra) { errors.push({ line: line, code: code, item: str_(x.item), extra: extra || '' }); };
+    const rid = str_(x.requestId).toUpperCase().replace(/\s+/g, ''), item = str_(x.item), qty = Number(x.qty);
+    const sup = clean_(x.supplier, 120), con = clean_(x.contact, 160), exp = str_(x.expected);
+    if (!rid) return err('ERR_REQ_ID_REQUIRED');
+    let r = reqs[rid];
+    if (r === undefined) {
+      const row = read_('Requests').rows.filter(function (z) { return str_(z.RequestID).toUpperCase() === rid; })[0];
+      r = reqs[rid] = row ? mapRequest_(row) : null;
+      if (r) r._st = shipState_(r, byReq[r.id] || []);
+    }
+    if (!r || !canSee_(user, r)) return err('ERR_NOT_FOUND', rid);
+    if (DISPATCHABLE.indexOf(r.status) === -1 && r.status !== ST.NEW) return err('ERR_BAD_TRANSITION', r.status);
+    const it = r._st.items.filter(function (z) { return z.item.toLowerCase() === item.toLowerCase(); })[0];
+    if (!it) return err('ERR_ITEM_NOT_IN_REQUEST', rid);
+    if (it.rejected) return err('ERR_ITEM_REJECTED');
+    if (!(it.remainingQty > 0)) return err('ERR_ITEM_SENT');
+    if (!(Number.isInteger(qty) && qty >= 1 && qty <= 100000)) return err('ERR_BAD_QTY');
+    if (!sup) return err('ERR_SUPPLIER_REQUIRED');
+    if (con.replace(/\D/g, '').length < 7) return err('ERR_CONTACT_REQUIRED');
+    if (!parseDay_(exp)) return err('ERR_EXPECTED_DATE');
+    const dk = r.id + '|' + it.item;
+    if (seen[dk]) return err('ERR_DUP_LINE', seen[dk]);
+    seen[dk] = line;
+    const gk = sup.toLowerCase() + '|' + con.replace(/\D/g, '') + '|' + exp;
+    if (!groups[gk]) { groups[gk] = { supplier: sup, contact: con, expected: exp, notes: [], items: [] }; order.push(gk); }
+    groups[gk].items.push({ requestId: r.id, item: it.item, qty: qty, note: clean_(x.notes, 200) });
+    if (clean_(x.notes, 200) && groups[gk].notes.indexOf(clean_(x.notes, 200)) === -1) groups[gk].notes.push(clean_(x.notes, 200));
+  });
+  if (errors.length) return { ok: false, errors: errors.slice(0, 100) };
+  const ids = [], byR = {};
+  order.forEach(function (gk) {
+    const g = groups[gk], o = { supplier: g.supplier, contact: g.contact, notes: g.notes.join(' · ').slice(0, 300), items: eoItems_(g.items) };
+    saveExtOrder_(user, o);
+    extOrderStatus_(user, o.savedId, 'sent', g.expected);
+    ids.push(o.savedId);
+    g.items.forEach(function (x) { (byR[x.requestId] = byR[x.requestId] || []).push(x.item); });
+  });
+  EXT_BYPASS_ = true;
+  try { Object.keys(byR).forEach(function (rid) { setItemsStatus_(user, rid, byR[rid], ST.VENDOR_WAIT); }); }
+  finally { EXT_BYPASS_ = false; }
+  return { ok: true, orders: ids, items: rows.length, requests: Object.keys(byR).length, list: getExtOrders_(user) };
 }
 /** من بطاقة الطلب: إضافة أصناف لطلبية موجودة لنفس المورد (أو طلبية جديدة) — نفس الصنف من نفس الطلب تُجمع كميته */
 function addExtOrderItems_(user, orderId, supplier, items) {

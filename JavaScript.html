@@ -785,6 +785,7 @@ STATUS[ST.VENDOR_RECV] = { k: 'st_vendor_recv', tone: 'var(--t-orange)', step: 3
 STATUS[ST.SENT]        = { k: 'st_sent', tone: 'var(--t-indigo)', step: 4, live: true };
 STATUS[ST.RECEIVED]    = { k: 'st_received', tone: 'var(--t-green)', step: 5 };
 STATUS[ST.CANCELLED]   = { k: 'st_cancelled', tone: 'var(--t-gray)', step: 0 };
+STATUS['جاري البحث عن مورد'] = { k: 'st_sourcing', tone: 'var(--t-pink, var(--t-red))', step: 3, live: true }; // حالة صنف فقط
 /* سبب الإلغاء (يظهر للممرضة والطبيب والتموين حتى لا ينتظر أحد الطلب) */
 function cancelBox(r) {
   return r && r.status === ST.CANCELLED ? '<div class="reject-box cancel-box">' + icon('xc') + '<div><b>' + esc(t('cancel_reason')) + ':</b> ' + esc(r.cancelReason || '—') +
@@ -3560,7 +3561,7 @@ function procCard(r) {
   return '<article class="req' + (sel ? ' selected' : '') + (open ? ' open' : '') + (r.type === 'طارئ' ? ' urgent' : '') + '" data-rid="' + esc(r.id) + '"' + reqTone(r) + '>' +
     '<div class="req-main">' +
       '<input type="checkbox" class="check" data-change="procSel" data-id="' + esc(r.id) + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(r.id) + '">' +
-      '<div class="grow clickable" data-act="procToggle" data-id="' + esc(r.id) + '" style="cursor:pointer"><div class="row-wrap"><span class="req-id">' + esc(r.id) + '</span>' + typeTag(r.type, r.exempt) + bdTag(r) + branchTag(r.branch) + deptTag(r.department, true) + arrivedTag(r) + dupTag(r) + noteTags(r) +
+      '<div class="grow clickable" data-act="procToggle" data-id="' + esc(r.id) + '" style="cursor:pointer"><div class="row-wrap"><span class="req-id">' + esc(r.id) + '</span>' + typeTag(r.type, r.exempt) + bdTag(r) + branchTag(r.branch) + deptTag(r.department, true) + arrivedTag(r) + dupTag(r) + srcTag(r) + noteTags(r) +
         '</div>' + whoLine(r) +
         '<div class="req-sub">' + stageStamp(r) + '<span>' + icon('package') + esc(t('items_count', { n: r.itemCount || 0 })) + '</span>' + extWaitTag(r) + '</div>' + journeyHtml(r) + slaBar(r) + nowBox(r) + itemsPreview(r) + shipTrack(r) + transitLine(r) + cancelBox(r) + '</div>' +
       '<div class="req-side">' + badge(r.status, r) + '</div>' +
@@ -3579,6 +3580,11 @@ function procCard(r) {
 Object.assign(I18N.ar, { dup_btn: 'إلغاء كمكرر', dup_title: 'إلغاء الطلب لأنه مكرر', dup_old: 'رقم الطلب القديم المرسل جزئياً', dup_olds: 'طلبات لنفس العيادة فيها متبقٍ:', dup_note: 'ملاحظة (اختياري)', dup_hint: 'يُلغى هذا الطلب ويُكمل التموين إرسال المتبقي من الطلب القديم. يُتحقق أنه لنفس العيادة وفيه متبقٍ من نفس الأصناف، ويُسجل الإثبات على الطلبين.', dup_go: 'إلغاء كمكرر', dup_done: 'أُلغي الطلب — المتبقي يُرسل من {n}', dup_open: 'فتح الطلب {n}', ERR_LINK_NO_REMAINING: 'الطلب القديم ليس فيه متبقٍ من أصناف هذا الطلب', ERR_HAS_SHIPMENTS: 'أُرسل شيء من هذا الطلب — لا يُلغى كاملاً' });
 Object.assign(I18N.en, { dup_btn: 'Cancel as duplicate', dup_title: 'Cancel this request as a duplicate', dup_old: 'Older partially-sent request number', dup_olds: 'Same-clinic requests with items left:', dup_note: 'Note (optional)', dup_hint: 'This request is cancelled and procurement sends the remaining from the older request. It is checked to be the same clinic with the same items left, and the proof is recorded on both requests.', dup_go: 'Cancel as duplicate', dup_done: 'Cancelled — the remaining ships from {n}', dup_open: 'Open {n}', ERR_LINK_NO_REMAINING: 'The older request has nothing left of this request’s items', ERR_HAS_SHIPMENTS: 'Something from this request was already sent — it cannot be cancelled whole' });
 /* مكرر محتمل: طلب أحدث لنفس العيادة يغطي كل أصناف هذا الطلب — شارة حمراء على البطاقة تفتح المراجعة */
+/* أصناف نبحث لها عن مورد (غير متوفرة بمستودعنا) */
+function srcTag(r) {
+  const n = (r.sourcing || []).length;
+  return n ? '<span class="tag" style="--tone:var(--t-red);color:var(--tone)" title="' + esc(r.sourcing.map(x => x.item + ' ×' + x.qty).join('، ')) + '">' + icon('search', 'i-sm') + esc(t('src_tag', { n: n })) + '</span>' : '';
+}
 function dupTag(r) {
   if (!r.dupBy || r.status === ST.CANCELLED) return '';
   return '<button type="button" class="tag dup-tag" style="--tone:var(--t-red)" data-act="dupCancel" data-id="' + esc(r.id) + '" title="' + esc(t('dupx_tag_h', { n: r.dupBy.id })) + '">' + icon('layers', 'i-sm') + esc(t(r.dupBy.match === 'exact' ? 'dupx_tag_exact' : 'dupx_tag_cover', { n: r.dupBy.id })) + '</button>';
@@ -4010,12 +4016,13 @@ function syncDispatchBtn(exp) {
   $$('.dsp-row', exp).forEach(tr => { const c = $('.dsp', tr); tr.classList.toggle('picked', !!(c && c.checked)); });
 }
 /* حالة كل صنف داخل الطلبية + التراجع عن خطوة (السبب إلزامي ويُسجَّل للجودة والإدارة) */
-const ITEM_ST = [ST.PREP, ST.VENDOR_WAIT, ST.VENDOR_RECV];
+const IT_SOURCING = 'جاري البحث عن مورد'; // غير متوفر في مستودعنا — نبحث عن مورد خارجي (قبل الاتفاق)
+const ITEM_ST = [ST.PREP, IT_SOURCING, ST.VENDOR_WAIT, ST.VENDOR_RECV];
 /* حالة الصنف: شارة ملونة منذ متى، والطلبية الخارجية (المورّد والموعد) للتموين فقط؛ الضغط على الشارة يفتح التغيير */
 /* حالات الصنف حسب مسار الطلب: مرحلة المورّد الخارجي مخفية إذا أُطفئت في «مسارات الطلبات» */
 function itemStOptions(rid) {
   const r = (S.proc.list || []).find(x => esc(x.id) === rid);
-  return r && r.flow && r.flow.vendor === false ? ITEM_ST.filter(x => x !== ST.VENDOR_WAIT && x !== ST.VENDOR_RECV) : ITEM_ST;
+  return r && r.flow && r.flow.vendor === false ? ITEM_ST.filter(x => x !== IT_SOURCING && x !== ST.VENDOR_WAIT && x !== ST.VENDOR_RECV) : ITEM_ST;
 }
 function itemStCell(it, editable, rid, iname) {
   const ext = !it.done && it.ext;
@@ -4049,6 +4056,100 @@ function askReason(title, sub, cb) {
   return m;
 }
 /*
+ * الطلبيات الخارجية من Excel: التموين يشتغل على Excel — ينزّل القالب (معبأ بأصناف الطلب)، يعبّي المورد والجوال والموعد، ويرفعه.
+ * الأعمدة: رقم الطلب | الصنف | العدد | المورد / المندوب | جوال المورد | التاريخ المتوقع | ملاحظات
+ */
+const EQX_HEAD = () => [t('eqx_c_req'), t('eqx_c_item'), t('eqx_c_qty'), t('eqx_c_sup'), t('eqx_c_phone'), t('eqx_c_date'), t('eqx_c_notes')];
+function eqxTemplate(lines, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(xlsxBook([
+    { name: t('eqx_sheet'), head: EQX_HEAD(), rows: lines.length ? lines.map(l => [l.requestId, l.item, l.qty, '', '', '', '']) : [['REQ-…', '', '', '', '', '', '']], widths: [18, 34, 8, 24, 16, 16, 30] },
+    { name: t('eqx_help_sheet'), head: [t('dx_field'), t('dx_val')], rows: [[t('eqx_c_req'), t('eqx_h_req')], [t('eqx_c_qty'), t('eqx_h_qty')], [t('eqx_c_sup'), t('eqx_h_sup')], [t('eqx_c_phone'), t('eqx_h_phone')], [t('eqx_c_date'), t('eqx_h_date')], [t('eqx_note'), t('eqx_h_group')]], widths: [22, 90], filter: false }]));
+  a.download = name || 'external-order-template.xlsx';
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+/* تاريخ من Excel: رقم تسلسلي، أو 2026-12-20، أو 20/12/2026 */
+function eqxDay(v) {
+  const s = String(v === undefined || v === null ? '' : v).trim();
+  if (!s) return '';
+  const n = Number(s);
+  if (!isNaN(n) && n > 20000 && n < 80000) { const d = new Date(Math.round((n - 25569) * 864e5)); return d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + d.getUTCDate()).slice(-2); }
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(s); if (m) return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/.exec(s); if (m) return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  return s;
+}
+/* قراءة الملف: يتعرّف على الأعمدة من العناوين (عربي أو إنجليزي)، ورقم الطلب الفارغ = الطلب المفتوح */
+async function eqxParse(file, defReq) {
+  const book = await readXlsx(file), names = Object.keys(book);
+  const has = rows => rows.length && rows[0].some(h => /الصنف|item/i.test(String(h))) && rows[0].some(h => /المورد|supplier|vendor/i.test(String(h)));
+  const rows = names.map(n => book[n]).find(has);
+  if (!rows) throw new Error('ERR_EQX_NO_SHEET');
+  const col = re => rows[0].findIndex(h => re.test(String(h)));
+  const c = { req: col(/رقم الطلب|request/i), item: col(/الصنف|item/i), qty: col(/العدد|الكمية|qty|quantity/i), sup: col(/المورد|المندوب|supplier|vendor/i),
+    phone: col(/جوال|الجوال|رقم التواصل|هاتف|phone|mobile|contact/i), date: col(/التاريخ|الموعد|المتوقع|date|expected/i), notes: col(/ملاحظ|notes?/i) };
+  const g = (r, i) => i >= 0 ? String(r[i] === undefined ? '' : r[i]).trim() : '';
+  return rows.slice(1).map((r, i) => ({ line: i + 2, requestId: g(r, c.req) || defReq || '', item: g(r, c.item), qty: Number(g(r, c.qty)), supplier: g(r, c.sup), contact: g(r, c.phone), expected: eqxDay(c.date >= 0 ? r[c.date] : ''), notes: g(r, c.notes) }))
+    .filter(x => x.item || x.supplier || x.contact);
+}
+/* معاينة الأسطر + الأخطاء بأرقام الأسطر، ثم التسجيل دفعة واحدة */
+function eqxImport(file, defReq, onDone) {
+  return eqxParse(file, defReq).then(lines => {
+    if (!lines.length) throw new Error('ERR_EQX_EMPTY');
+    const groups = {}; lines.forEach(l => { const k = l.supplier + ' · ' + l.contact; (groups[k] = groups[k] || []).push(l); });
+    const m = openModal({ title: esc(t('eqx_preview')), sub: esc(file.name), icon: 'file', size: 'lg',
+      body: '<div class="alert info"><span class="alert-ic">' + icon('info') + '</span><span>' + esc(t('eqx_summary', { n: lines.length, g: Object.keys(groups).length })) + '</span></div>' +
+        '<div class="table-wrap" style="max-height:380px;overflow:auto;margin-top:10px"><table class="table eqx-tbl"><thead><tr><th>#</th>' + EQX_HEAD().slice(0, 6).map(h => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' +
+          lines.map(l => '<tr data-line="' + l.line + '"><td class="muted">' + l.line + '</td><td class="mono">' + esc(l.requestId) + '</td><td><b>' + esc(l.item) + '</b></td><td class="num">' + esc(isNaN(l.qty) ? '' : l.qty) + '</td><td>' + esc(l.supplier) + '</td><td dir="ltr">' + esc(l.contact) + '</td><td>' + esc(l.expected) + '</td></tr>').join('') + '</tbody></table></div>' +
+        '<div class="field-error hidden" id="eqxErr">' + icon('alert', 'i-sm') + '<span></span></div>',
+      foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="eqxOk">' + icon('check', 'i-sm') + esc(t('eqx_save', { n: lines.length })) + '</button>' });
+    const err = $('#eqxErr', m.el);
+    $('#eqxOk', m.el).addEventListener('click', e => {
+      const b = e.currentTarget; busy(b, true); err.classList.add('hidden');
+      $$('tr.bad', m.el).forEach(tr => { tr.classList.remove('bad'); const x = tr.querySelector('.eqx-why'); if (x) x.remove(); });
+      call('extOrderImport', lines).then(res => {
+        if (!res.ok) {
+          busy(b, false);
+          res.errors.forEach(x => { const tr = $('tr[data-line="' + x.line + '"]', m.el); if (tr) { tr.classList.add('bad'); tr.lastElementChild.insertAdjacentHTML('beforeend', '<div class="eqx-why">' + esc(t(x.code) + (x.extra ? ' · ' + x.extra : '')) + '</div>'); } });
+          err.querySelector('span').textContent = t('eqx_has_errors', { n: res.errors.length }); err.classList.remove('hidden');
+          const first = $('tr.bad', m.el); if (first) first.scrollIntoView({ block: 'center' });
+          return;
+        }
+        closeModal(m); EO.data = res.list;
+        toast(t('eqx_done', { o: res.orders.length, n: res.items, r: res.requests }), 'success', 7000);
+        loadProc(true); loadAlerts(); if (S.view === 'extorders') eoRender();
+        if (onDone) onDone(res);
+      }).catch(er => { busy(b, false); err.querySelector('span').textContent = errMsg(er); err.classList.remove('hidden'); });
+    });
+  });
+}
+function eqxPick(defReq, onDone) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.xlsx';
+  inp.addEventListener('change', () => { const f = inp.files[0]; if (f) eqxImport(f, defReq, onDone).catch(e => toast(errMsg(e), 'error')); });
+  inp.click();
+}
+ACT.eqxTpl = () => {
+  // من صفحة الطلبيات الخارجية: القالب معبأ بكل الأصناف «جاري البحث عن مورد» في الطلبات المفتوحة
+  const reqs = (S.proc.list || []).filter(r => r.sourcing && r.sourcing.length);
+  eqxTemplate([].concat.apply([], reqs.map(r => r.sourcing.map(x => ({ requestId: r.id, item: x.item, qty: x.qty })))), 'external-orders-' + todayStr() + '.xlsx');
+};
+ACT.eqxUp = () => eqxPick('', null);
+Object.assign(I18N.ar, { src_tag: '{n} صنف نبحث له عن مورد', st_sourcing: 'جاري البحث عن مورد', eqx_c_req: 'رقم الطلب', eqx_c_item: 'الصنف', eqx_c_qty: 'العدد', eqx_c_sup: 'المورد / المندوب', eqx_c_phone: 'جوال المورد', eqx_c_date: 'التاريخ المتوقع', eqx_c_notes: 'ملاحظات',
+  eqx_sheet: 'الطلبية الخارجية', eqx_help_sheet: 'طريقة التعبئة', eqx_note: 'ملاحظة', eqx_h_req: 'رقم طلب العيادة (مثل REQ-261203-001). فارغ = الطلب المفتوح في النافذة', eqx_h_qty: 'عدد صحيح من 1 فأكثر', eqx_h_sup: 'اسم المورد أو المندوب — إلزامي',
+  eqx_h_phone: 'رقم جواله (7 أرقام على الأقل) — إلزامي', eqx_h_date: 'الموعد المتفق عليه: 2026-12-20 أو 20/12/2026 — إلزامي', eqx_h_group: 'الأسطر بنفس المورد والجوال والتاريخ تصير طلبية واحدة، وأصنافها تتحول «بانتظار المندوب» تلقائياً. لو فيه خطأ في سطر ما يُحفظ شيء حتى تصلحه.',
+  eqx_title: 'أو من ملف Excel', eqx_tpl: 'تنزيل القالب', eqx_up: 'رفع ملف Excel', eqx_hint: 'نزّل القالب (فيه أصناف هذا الطلب)، عبّي المورد والجوال والموعد، وارفعه — يتسجل كله مرة وحدة.',
+  eqx_preview: 'مراجعة ملف الطلبيات الخارجية', eqx_summary: '{n} سطر في {g} طلبية (حسب المورد والجوال). راجعها ثم سجّلها — الأصناف تصير «بانتظار المندوب».', eqx_save: 'تسجيل {n} سطر',
+  eqx_has_errors: 'فيه {n} سطر يحتاج تصحيح (معلّم بالأحمر) — ما تسجل شيء. صحّح الملف وارفعه مرة ثانية.', eqx_done: 'تسجلت {o} طلبية خارجية ({n} صنف في {r} طلب) وصارت «بانتظار المندوب»',
+  eqx_page_tpl: 'قالب Excel', eqx_page_up: 'رفع طلبيات من Excel',
+  ERR_EQX_NO_SHEET: 'ما لقيت جدول فيه عمود «الصنف» و«المورد» — استخدم القالب', ERR_EQX_EMPTY: 'الملف فاضي', ERR_REQ_ID_REQUIRED: 'اكتب رقم الطلب', ERR_ITEM_NOT_IN_REQUEST: 'الصنف مو موجود في هذا الطلب', ERR_DUP_LINE: 'الصنف مكرر في الملف لنفس الطلب (السطر)' });
+Object.assign(I18N.en, { src_tag: '{n} item(s) being sourced', st_sourcing: 'Sourcing a supplier', eqx_c_req: 'Request no.', eqx_c_item: 'Item', eqx_c_qty: 'Qty', eqx_c_sup: 'Supplier / rep', eqx_c_phone: 'Supplier phone', eqx_c_date: 'Expected date', eqx_c_notes: 'Notes',
+  eqx_sheet: 'External order', eqx_help_sheet: 'How to fill', eqx_note: 'Note', eqx_h_req: 'Clinic request number (e.g. REQ-261203-001). Empty = the request open in the window', eqx_h_qty: 'Whole number, 1 or more', eqx_h_sup: 'Supplier or rep name — required',
+  eqx_h_phone: 'Phone number (at least 7 digits) — required', eqx_h_date: 'Agreed date: 2026-12-20 or 20/12/2026 — required', eqx_h_group: 'Lines with the same supplier, phone and date become one order, and their items switch to «Awaiting supplier» automatically. If any line has an error nothing is saved until it is fixed.',
+  eqx_title: 'Or from an Excel file', eqx_tpl: 'Download template', eqx_up: 'Upload Excel file', eqx_hint: 'Download the template (it lists this request’s items), fill supplier, phone and date, and upload it — everything is recorded at once.',
+  eqx_preview: 'Review external orders file', eqx_summary: '{n} line(s) in {g} order(s) (by supplier and phone). Review, then record — the items become «Awaiting supplier».', eqx_save: 'Record {n} line(s)',
+  eqx_has_errors: '{n} line(s) need fixing (marked red) — nothing was saved. Fix the file and upload it again.', eqx_done: '{o} external order(s) recorded ({n} item(s) in {r} request(s)) — now «Awaiting supplier»',
+  eqx_page_tpl: 'Excel template', eqx_page_up: 'Upload orders from Excel',
+  ERR_EQX_NO_SHEET: 'No sheet with «Item» and «Supplier» columns — use the template', ERR_EQX_EMPTY: 'The file is empty', ERR_REQ_ID_REQUIRED: 'Enter the request number', ERR_ITEM_NOT_IN_REQUEST: 'The item is not in this request', ERR_DUP_LINE: 'Item repeated in the file for the same request (line)' });
+/*
  * «بانتظار المندوب» ما تنحط إلا بطلبية خارجية مكتملة: المورد + الجوال + الأصناف + الموعد المتوقع.
  * لو ضغطوها بدونها: رسالة + هذي النافذة تنفتح مباشرة، وبعد الحفظ تتحدث الحالة تلقائياً.
  * o = { requestId, items: [أسماء] (فارغ = كل المتبقي), setRequest: حالة الطلب كله، more: طلبات أخرى بعده }
@@ -4064,16 +4165,26 @@ function openExtQuick(o) {
         '<div class="field eq-new"><label for="eqCon">' + esc(t('eq_phone')) + ' *</label><input class="input" id="eqCon" inputmode="tel" maxlength="40" dir="ltr" placeholder="05xxxxxxxx"></div>' +
         '<div class="field"><label for="eqExp">' + esc(t('eo_expected_lbl')) + ' *</label><input class="input" type="date" id="eqExp" min="' + ymdOf(new Date()) + '"></div>' +
         '<div class="field eq-new" style="grid-column:1/-1"><label for="eqNotes">' + esc(t('eo_notes')) + '</label><input class="input" id="eqNotes" maxlength="300"></div></div>' +
+      '<div class="eqx-box"><div class="row-wrap" style="gap:8px"><b>' + icon('file', 'i-sm') + esc(t('eqx_title')) + '</b><span class="spacer"></span>' +
+        '<button type="button" class="btn btn-soft btn-sm" id="eqxTpl">' + icon('download', 'i-sm') + esc(t('eqx_tpl')) + '</button><button type="button" class="btn btn-soft btn-sm" id="eqxUp">' + icon('upload', 'i-sm') + esc(t('eqx_up')) + '</button></div>' +
+        '<div class="hint">' + esc(t('eqx_hint')) + '</div></div>' +
       '<div class="field-error hidden" id="eqErr">' + icon('alert', 'i-sm') + '<span></span></div>',
     foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="eqOk" disabled>' + icon('check', 'i-sm') + esc(t('eq_save')) + '</button>' });
   const err = $('#eqErr', m.el), fail = msg => { err.querySelector('span').textContent = msg; err.classList.remove('hidden'); };
-  let orders = [];
+  let orders = [], reqItems = [];
+  $('#eqxTpl', m.el).addEventListener('click', () => {
+    const picked = $$('.eq-pick', m.el).filter(c => c.checked).map(c => c.value);
+    const list = reqItems.filter(it => !picked.length || picked.indexOf(it.item) !== -1);
+    eqxTemplate(list.map(it => ({ requestId: id, item: it.item, qty: it.remainingQty })), 'external-order-' + id + '.xlsx');
+  });
+  $('#eqxUp', m.el).addEventListener('click', () => eqxPick(id, () => { closeModal(m); if (S.proc.items[id]) loadProcItems(id, true); if (o.more && o.more.length) setTimeout(() => openExtQuick({ requestId: o.more[0], setRequest: true, more: o.more.slice(1) }), 400); }));
   Promise.all([EO.data ? Promise.resolve(EO.data) : call('getExtOrders').then(d => (EO.data = d)), call('getRequestItemsFull', id)]).then(res => {
     orders = (res[0].orders || []).filter(x => x.status === EO_ST.DRAFT || x.status === EO_ST.SENT);
     $('#eqTarget', m.el).innerHTML = '<option value="">' + esc(t('eo_new_order')) + '</option>' + orders.map(x => '<option value="' + esc(x.id) + '">' + esc(x.supplier + ' · ' + x.id + (x.expected ? ' · ' + fmtDate(x.expected) : '')) + '</option>').join('');
     $('#eqSups', m.el).innerHTML = (res[0].suppliers || []).map(x => '<option value="' + esc(x) + '">').join('');
     const want = o.items && o.items.length ? o.items : null;
     const items = (res[1].items || []).filter(it => !it.rejected && !it.replaced && (it.remainingQty || 0) > 0);
+    reqItems = items;
     if (!items.length) { $('#eqItems', m.el).innerHTML = emptyState('checkc', t('eq_none_left')); return; }
     $('#eqItems', m.el).innerHTML = '<div class="table-wrap"><table class="table"><thead><tr><th></th><th>' + esc(t('items')) + '</th><th class="num">' + esc(t('ship_remaining')) + '</th><th>' + esc(t('eo_qty_order')) + '</th></tr></thead><tbody>' +
       items.map(it => '<tr><td><input type="checkbox" class="check eq-pick" value="' + esc(it.item) + '"' + (!want || want.indexOf(it.item) !== -1 ? ' checked' : '') + '></td><td><b>' + esc(it.item) + '</b></td><td class="num">' + fmtNum(it.remainingQty, 0) + '</td>' +
@@ -5526,6 +5637,7 @@ VIEWS.extorders = {
   render() {
     return '<div id="eoStats"></div>' +
       '<section class="card" style="margin-top:16px"><div class="card-head row-wrap" style="gap:8px"><div class="chips" id="eoChips"></div><span class="spacer"></span>' +
+        (S.user.screen === 'procurement' ? '<button class="btn btn-soft btn-sm" data-act="eqxTpl">' + icon('download', 'i-sm') + esc(t('eqx_page_tpl')) + '</button><button class="btn btn-soft btn-sm" data-act="eqxUp">' + icon('upload', 'i-sm') + esc(t('eqx_page_up')) + '</button>' : '') +
         (S.user.screen === 'procurement' ? '<button class="btn btn-primary btn-sm" data-act="eoEdit">' + icon('plus', 'i-sm') + esc(t('eo_new')) + '</button>' : '') + '</div>' +
       '<div class="card-body"><div class="list" id="eoList">' + skeletonList(3) + '</div></div></section>';
   },
