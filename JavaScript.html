@@ -3572,6 +3572,7 @@ function procCard(r) {
       '<button class="btn btn-sm btn-ghost" data-act="detail" data-id="' + esc(r.id) + '">' + icon('eye', 'i-sm') + esc(t('details')) + '</button>' +
       (canRevert(r) ? '<button class="btn btn-sm btn-ghost revert-btn" data-act="revertStep" data-id="' + esc(r.id) + '">' + icon('refresh', 'i-sm') + esc(t('revert_step')) + '</button>' : '') +
       (CANCELLABLE.indexOf(r.status) !== -1 && !(r.shipmentCount > 0) && r.status !== ST.REJECTED ? '<button class="btn btn-sm ' + (r.dupBy ? 'btn-danger' : 'btn-ghost link-danger') + '" data-act="dupCancel" data-id="' + esc(r.id) + '">' + icon('layers', 'i-sm') + esc(t('dup_btn')) + '</button>' : '') +
+      (hasPerm('users') && r.nurse && REQ_ASSIGNABLE.indexOf(r.status) !== -1 ? '<button class="btn btn-sm btn-ghost" data-act="reqAssign" data-id="' + esc(r.id) + '" title="' + esc(t('ra_btn_h')) + '">' + icon('user', 'i-sm') + esc(t('ra_btn')) + '</button>' : '') +
       (S.user.screen === 'procurement' && [ST.RECEIVED, ST.CANCELLED, ST.REJECTED].indexOf(r.status) === -1 ? '<button class="btn btn-sm btn-ghost" data-act="eoFromReq" data-id="' + esc(r.id) + '">' + icon('cart', 'i-sm') + esc(t('eo_from_req')) + '</button>' : '') +
     '</div>' +
     (open ? '<div class="req-expand" id="exp-' + esc(r.id) + '">' + procItemsHtml(r) + '</div>' : '') +
@@ -9649,6 +9650,42 @@ function renderUsers() {
         '<button class="btn btn-ghost btn-sm" data-act="userEdit" data-name="' + esc(u.name) + '">' + icon('edit', 'i-sm') + esc(t('edit')) + '</button></td></tr>').join('') +
     '</tbody></table></div>' : emptyState('users', t('no_match'));
 }
+/*
+ * إسناد طلب واحد لشخص آخر (الأدمن): ممرضة مشت وانحذف حسابها وطلبها معلّق «بحاجة استلام» — يُسند لممرضة ثانية تستلمه.
+ * نفس النقل من صفحة المستخدمين لكن من الطلب نفسه، ويشتغل حتى لو الحساب الأصلي محذوف.
+ */
+const REQ_ASSIGNABLE = [ST.NEW, ST.REVIEW, ST.APPROVED, ST.REJECTED, ST.PREP, ST.VENDOR_WAIT, ST.VENDOR_RECV, ST.SENT];
+ACT.reqAssign = el => {
+  const id = el.dataset.id, r = (S.proc.list || []).find(x => x.id === id) || {};
+  const m = openModal({ title: esc(t('ra_title')), sub: '<span class="mono">' + esc(id) + '</span>' + (r.clinic ? ' · ' + esc(r.clinic) : ''), icon: 'user', size: 'md', body: skeletonList(2),
+    foot: '<span class="spacer"></span><button class="btn" data-close>' + esc(t('cancel')) + '</button><button class="btn btn-primary" id="raOk" disabled>' + icon('check', 'i-sm') + esc(t('ra_go')) + '</button>' });
+  call('getUsers').then(users => {
+    users = users || [];
+    const src = users.find(u => u.name === r.nurse);
+    const okScr = src ? [src.screen] : ['nurse', 'housekeeper', 'lab'];
+    const same = u => (u.clinic || '').split(/[,،]\s*/).indexOf(r.clinic) !== -1 || (r.branch && u.branch === r.branch);
+    const targets = users.filter(u => u.name !== r.nurse && okScr.indexOf(u.screen) !== -1).sort((a, b) => (same(b) - same(a)) || a.name.localeCompare(b.name));
+    $('.modal-body', m.el).innerHTML = '<div class="stack" style="gap:12px">' +
+      '<div class="alert ' + (src ? 'info' : 'warning') + '"><span class="alert-ic">' + icon(src ? 'info' : 'alert') + '</span><span>' + esc(t(src ? 'ra_from' : 'ra_from_deleted', { n: r.nurse })) + ' · ' + esc(statusLabel(r.status)) + '</span></div>' +
+      '<div class="field"><label for="raTo">' + esc(t('ra_to')) + '</label><select class="select" id="raTo"><option value="">' + esc(t('tr_pick')) + '</option>' +
+        targets.map(u => '<option value="' + esc(u.name) + '">' + esc(u.name + (u.clinic ? ' — ' + u.clinic : '') + (same(u) ? ' ★' : '')) + '</option>').join('') + '</select><div class="hint">' + esc(t('ra_hint')) + '</div></div>' +
+      '<div class="field-error hidden" id="raErr">' + icon('alert', 'i-sm') + '<span></span></div></div>';
+    $('#raTo', m.el).addEventListener('change', e => { $('#raOk', m.el).disabled = !e.target.value; });
+  }).catch(e => { $('.modal-body', m.el).innerHTML = emptyState('alert', errMsg(e)); });
+  $('#raOk', m.el).addEventListener('click', e => {
+    const b = e.currentTarget, to = $('#raTo', m.el).value;
+    busy(b, true);
+    call('transferRequests', { from: r.nurse, to: to, ids: [id] }).then(() => {
+      closeModal(m); toast(t('ra_done', { id: id, to: to }), 'success', 6000); loadProc(true);
+    }).catch(er => { busy(b, false); const x = $('#raErr', m.el); x.querySelector('span').textContent = errMsg(er); x.classList.remove('hidden'); });
+  });
+};
+Object.assign(I18N.ar, { ra_btn: 'إسناد لشخص آخر', ra_btn_h: 'إسناد الطلب لممرضة أخرى تكمله أو تستلمه (مثلاً صاحبته مشت)', ra_title: 'إسناد الطلب لشخص آخر', ra_from: 'صاحب الطلب الحالي: {n}',
+  ra_from_deleted: 'صاحب الطلب: {n} — حسابه محذوف، والطلب معلّق عليه', ra_to: 'يُسند إلى', ra_hint: '★ = نفس العيادة أو الفرع. الطلب يظهر عنده في «طلباتي» ويقدر يستلمه ويكمله، ويُسجَّل الإسناد في الطلب ويوصله إشعار.',
+  ra_go: 'إسناد الطلب', ra_done: 'أُسند {id} إلى {to} — يقدر يستلمه الحين من «طلباتي»' });
+Object.assign(I18N.en, { ra_btn: 'Assign to someone else', ra_btn_h: 'Assign this request to another nurse to complete or receive (e.g. its owner left)', ra_title: 'Assign the request to someone else', ra_from: 'Current owner: {n}',
+  ra_from_deleted: 'Owner: {n} — the account was deleted and the request is stuck', ra_to: 'Assign to', ra_hint: '★ = same clinic or branch. The request shows in their «My requests» so they can receive and complete it; the assignment is logged on the request and they are notified.',
+  ra_go: 'Assign', ra_done: '{id} assigned to {to} — they can receive it now from «My requests»' });
 /* نقل الطلبات المعلقة من حساب (ممرضة استقالت) إلى حساب آخر يكمّلها */
 ACT.userTransfer = el => {
   const from = el.dataset.name, src = S.admin.users.find(u => u.name === from) || {};

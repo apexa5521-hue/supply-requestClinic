@@ -2590,6 +2590,25 @@ test('order month: a monthly request raised in the window (15 Jan) is February�
   assert.ok(rows(gas, 'Settings').some(r => r.Key === 'FinExportGrants'));
 });
 
+test('assign one stuck request (sent, awaiting receipt) whose nurse account was deleted to another nurse — she can receive it', () => {
+  const { api, login, gas } = boot();
+  const adm = login('المدير', '1234'), p = login('علي', '3333'), d = login('د. خالد', '4444');
+  api(adm, 'createUser', { name: 'ممرضة مشت', password: '7777', role: 'ممرضة', clinic: 'عيادة الأسنان 1' });
+  const x = login('ممرضة مشت', '7777');
+  const id = api(x, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. خالد', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 2 }] }).id;
+  api(d, 'doctorReview', id, 'اعتمد', '', []);
+  api(p, 'dispatchItems', id, ['PROPHY PASTE']);
+  api(adm, 'deleteUser', 'ممرضة مشت');
+  throwsCode(() => api(p, 'transferRequests', { from: 'ممرضة مشت', to: 'سارة', ids: [id] }), 'ERR_FORBIDDEN');
+  throwsCode(() => api(adm, 'transferRequests', { from: 'ممرضة مشت', to: 'علي', ids: [id] }), 'ERR_TRANSFER_ROLE');
+  const res = api(adm, 'transferRequests', { from: 'ممرضة مشت', to: 'سارة', ids: [id] });
+  assert.deepEqual(res.moved, [id]);
+  const n = login('سارة', '1111');
+  const mine = api(n, 'getMyRequests').find(r => r.id === id);
+  assert.ok(mine, 'shows in the new nurse «My requests»');
+  assert.equal(mine.transferredFrom, 'ممرضة مشت');
+});
+
 test('late monthly: a monthly request raised outside the window (15–20) is flagged late; inside the window and emergencies are not', () => {
   const { api, login, gas, ctx } = boot();
   const n = login('سارة', '1111'), p = login('علي', '3333');

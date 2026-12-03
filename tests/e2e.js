@@ -1639,6 +1639,28 @@ function log(msg) { console.log('  ✔ ' + msg); }
   expect(await toastHas(page, 'تم حفظ المستخدم'), 'doctor account saved with its new doctor');
   await page.waitForFunction(() => /Dr\. Thunayan/.test(document.getElementById('uTable').textContent));
   expect(await page.evaluate(() => __gas.dump('Doctors').some(r => r[0] === 'Dr. Thunayan')), 'the doctor was added to the Doctors sheet, linked to the account');
+  // إسناد طلب معلّق «بحاجة استلام» لممرضة أخرى — صاحبته مشت وانحذف حسابها
+  const raId = await page.evaluate(async () => {
+    const adm = (await __api(null, 'login', ['المدير', '1234'])).token;
+    await __api(adm, 'createUser', [{ name: 'ممرضة مشت', password: '7171', role: 'ممرضة', clinic: 'عيادة الأسنان 1' }]);
+    const x = (await __api(null, 'login', ['ممرضة مشت', '7171'])).token;
+    const id = (await __api(x, 'createRequest', [{ clinic: 'Sterilization', branch: 'الرياض', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 7 }] }])).id;
+    const p = (await __api(null, 'login', ['علي', '3333'])).token;
+    await __api(p, 'dispatchItems', [id, ['PROPHY PASTE']]);
+    await __api(adm, 'deleteUser', ['ممرضة مشت']);
+    return id;
+  });
+  await openView(page, 'requests');
+  await page.click('.chip[data-g="all"]');
+  await page.waitForSelector('[data-rid="' + raId + '"] [data-act="reqAssign"]');
+  await page.click('[data-rid="' + raId + '"] [data-act="reqAssign"]');
+  await page.waitForSelector('.modal #raTo option[value="سارة"]', { state: 'attached' });
+  expect((await page.textContent('.modal .alert')).includes('حسابه محذوف'), 'assign window says the owner account was deleted');
+  await page.selectOption('.modal #raTo', 'سارة');
+  await shot(page, 'request-assign');
+  await page.click('.modal #raOk');
+  expect(await toastHas(page, 'أُسند ' + raId + ' إلى سارة'), 'stuck request assigned to another nurse');
+  expect(await page.evaluate(id => { const t = __gas.dump('Requests'), h = t[0]; const r = t.find(x => x[0] === id); return r[h.indexOf('Nurse')] + '|' + r[h.indexOf('TransferredFrom')]; }, raId) === 'سارة|ممرضة مشت', 'request now belongs to the new nurse, transferred-from kept');
   // مدير فرع: الأدمن يحدد فرعه، وهو يرى فرعه فقط (مشاهدة)
   await page.click('[data-act="userNew"]');
   await page.fill('#uName', 'مدير جدة');

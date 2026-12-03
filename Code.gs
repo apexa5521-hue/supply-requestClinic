@@ -8599,6 +8599,8 @@ function transferRequests_(user, payload) {
   // نفس نوع الحساب: طلبات الممرضة لممرضة، وطلبات المعمل لمسؤول معمل
   const scr = function (r) { return r ? roleScreen_(r.Role) : ''; };
   if (src && scr(src) !== scr(dst)) throw new Error('ERR_TRANSFER_ROLE');
+  // الحساب الأصلي محذوف (ممرضة مشت): يُسند فقط لحساب يرفع ويستلم الطلبات
+  if (!src && ['nurse', 'housekeeper', 'lab'].indexOf(scr(dst)) === -1) throw new Error('ERR_TRANSFER_ROLE');
   const moved = withLock_(function () {
     const t = tableWithCols_('Requests'), ups = [], at = new Date();
     t.rows.forEach(function (r) {
