@@ -1644,9 +1644,8 @@ function log(msg) { console.log('  ✔ ' + msg); }
     const adm = (await __api(null, 'login', ['المدير', '1234'])).token;
     await __api(adm, 'createUser', [{ name: 'ممرضة مشت', password: '7171', role: 'ممرضة', clinic: 'عيادة الأسنان 1' }]);
     const x = (await __api(null, 'login', ['ممرضة مشت', '7171'])).token;
-    const id = (await __api(x, 'createRequest', [{ clinic: 'عيادة الأسنان 1', doctor: 'د. خالد', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 7 }] }])).id;
-    const dk = (await __api(null, 'login', ['د. خالد', '4444'])).token;
-    await __api(dk, 'doctorReview', [id, 'اعتمد', '', []]);
+    // د. نورة بلا حساب: يُشحن بدون مراجعة الطبيب (كلمة سر د. خالد تتغير في اختبار سابق)
+    const id = (await __api(x, 'createRequest', [{ clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 7 }] }])).id;
     const p = (await __api(null, 'login', ['علي', '3333'])).token;
     await __api(p, 'dispatchItems', [id, ['PROPHY PASTE']]);
     await __api(adm, 'deleteUser', ['ممرضة مشت']);
