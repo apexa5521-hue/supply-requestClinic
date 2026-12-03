@@ -1223,6 +1223,44 @@ test('setup steps are independent: one failing step does not block the TEST101 t
   assert.equal(rows(gas, 'ItemsCatalog').filter(r => /TEST101$/.test(r.ItemName)).length, 8, 're-running does not duplicate');
 });
 
+test('«sourcing a supplier» item status (not in our store) needs no order; Excel import checks every line, saves nothing on error, groups by supplier and sets «awaiting supplier»', () => {
+  const { api, login, gas } = boot();
+  const n = login('سارة', '1111'), p = login('علي', '3333'), d = login('د. خالد', '4444');
+  const mk = items => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. خالد', type: 'شهري', items }).id;
+  const a = mk([{ name: 'PROPHY PASTE', qty: 3 }, { name: 'DENTAL FLOSS', qty: 5 }]);
+  const b = mk([{ name: 'MICRO BRUSH FINE', qty: 2 }]);
+  api(d, 'doctorReview', a, 'اعتمد', '', []); api(d, 'doctorReview', b, 'اعتمد', '', []);
+  // نبحث عن مورد: بدون طلبية — والطلب «قيد التجهيز»
+  const full = api(p, 'setItemsStatus', a, ['DENTAL FLOSS', 'PROPHY PASTE'], 'جاري البحث عن مورد');
+  assert.equal(full.items.find(i => i.item === 'DENTAL FLOSS').itemStatus, 'جاري البحث عن مورد');
+  assert.equal(full.request.status, 'قيد التجهيز');
+  assert.deepEqual(api(p, 'getRequests', {}).find(x => x.id === a).sourcing.map(x => x.item + '×' + x.qty).sort(), ['DENTAL FLOSS×5', 'PROPHY PASTE×3']);
+  const day = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10);
+  const ordersBefore = rows(gas, 'ExtOrders').length;
+  // خطأ في سطرين → ما يُحفظ شيء، والأخطاء بأرقام الأسطر
+  const bad = api(p, 'extOrderImport', [
+    { line: 2, requestId: a, item: 'dental floss', qty: 5, supplier: 'مورد أ', contact: '0501112222', expected: day },
+    { line: 3, requestId: a, item: 'PROPHY PASTE', qty: 3, supplier: 'مورد أ', contact: '05', expected: day },
+    { line: 4, requestId: b, item: 'NOPE', qty: 1, supplier: 'مورد ب', contact: '0503334444', expected: day },
+    { line: 5, requestId: a, item: 'DENTAL FLOSS', qty: 1, supplier: 'مورد ب', contact: '0503334444', expected: day }]);
+  assert.equal(bad.ok, false);
+  assert.deepEqual(bad.errors.map(x => x.line + ':' + x.code), ['3:ERR_CONTACT_REQUIRED', '4:ERR_ITEM_NOT_IN_REQUEST', '5:ERR_DUP_LINE']);
+  assert.equal(rows(gas, 'ExtOrders').length, ordersBefore, 'nothing saved');
+  throwsCode(() => api(n, 'extOrderImport', [{ requestId: a }]), 'ERR_FORBIDDEN');
+  // سليم: مورد أ (سطران لطلبين) + مورد ب → طلبيتان مرسلتان، والأصناف «بانتظار المندوب»
+  const ok = api(p, 'extOrderImport', [
+    { line: 2, requestId: a.toLowerCase(), item: 'dental floss', qty: 5, supplier: 'مورد أ', contact: '0501112222', expected: day, notes: 'دفعة الأسبوع' },
+    { line: 3, requestId: b, item: 'MICRO BRUSH FINE', qty: 2, supplier: 'مورد أ', contact: '050 111 2222', expected: day },
+    { line: 4, requestId: a, item: 'PROPHY PASTE', qty: 3, supplier: 'مورد ب', contact: '0503334444', expected: day }]);
+  assert.ok(ok.ok); assert.equal(ok.orders.length, 2); assert.equal(ok.requests, 2);
+  const eo = rows(gas, 'ExtOrders').filter(o => ok.orders.includes(o.OrderID));
+  assert.ok(eo.every(o => o.Status === 'أُرسل للمندوب' && o.Contact && o.ExpectedAt), 'sent with phone and date');
+  assert.equal(rows(gas, 'ExtOrderItems').filter(x => x.OrderID === eo.find(o => o.Supplier === 'مورد أ').OrderID).length, 2, 'same supplier + phone + date = one order');
+  const fa = api(p, 'getRequestItemsFull', a), fb = api(p, 'getRequestItemsFull', b);
+  assert.deepEqual([fa.items.find(i => i.item === 'DENTAL FLOSS').itemStatus, fa.items.find(i => i.item === 'PROPHY PASTE').itemStatus, fb.items[0].itemStatus], ['بانتظار المندوب', 'بانتظار المندوب', 'بانتظار المندوب']);
+  assert.deepEqual(api(p, 'getRequests', {}).find(x => x.id === a).sourcing, []);
+});
+
 test('item statuses inside a request + undo a wrong shipment / status step with a reason, logged for quality', () => {
   const { api, login, gas } = boot();
   const n = login('سارة', '1111'), p = login('علي', '3333'), d = login('د. خالد', '4444'), q = login('منى', '5555');
@@ -2552,10 +2590,30 @@ test('order month: a monthly request raised in the window (15 Jan) is February�
   assert.ok(rows(gas, 'Settings').some(r => r.Key === 'FinExportGrants'));
 });
 
+test('assign one stuck request (sent, awaiting receipt) whose nurse account was deleted to another nurse — she can receive it', () => {
+  const { api, login, gas } = boot();
+  const adm = login('المدير', '1234'), p = login('علي', '3333'), d = login('د. خالد', '4444');
+  api(adm, 'createUser', { name: 'ممرضة مشت', password: '7777', role: 'ممرضة', clinic: 'عيادة الأسنان 1' });
+  const x = login('ممرضة مشت', '7777');
+  const id = api(x, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. خالد', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 2 }] }).id;
+  api(d, 'doctorReview', id, 'اعتمد', '', []);
+  api(p, 'dispatchItems', id, ['PROPHY PASTE']);
+  api(adm, 'deleteUser', 'ممرضة مشت');
+  throwsCode(() => api(p, 'transferRequests', { from: 'ممرضة مشت', to: 'سارة', ids: [id] }), 'ERR_FORBIDDEN');
+  throwsCode(() => api(adm, 'transferRequests', { from: 'ممرضة مشت', to: 'علي', ids: [id] }), 'ERR_TRANSFER_ROLE');
+  const res = api(adm, 'transferRequests', { from: 'ممرضة مشت', to: 'سارة', ids: [id] });
+  assert.deepEqual(res.moved, [id]);
+  const n = login('سارة', '1111');
+  const mine = api(n, 'getMyRequests').find(r => r.id === id);
+  assert.ok(mine, 'shows in the new nurse «My requests»');
+  assert.equal(mine.transferredFrom, 'ممرضة مشت');
+});
+
 test('late monthly: a monthly request raised outside the window (15–20) is flagged late; inside the window and emergencies are not', () => {
   const { api, login, gas, ctx } = boot();
   const n = login('سارة', '1111'), p = login('علي', '3333');
-  const mk = (type, at) => { const id = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type, items: [{ name: 'PROPHY PASTE', qty: 1 + Math.floor(Math.random() * 50) }] }).id;
+  let q = 0; // كمية مختلفة لكل طلب: نفس الطلب المتطابق يُعامل كتكرار ويرجع نفس الرقم
+  const mk = (type, at) => { const id = api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type, items: [{ name: 'PROPHY PASTE', qty: ++q }] }).id;
     const t = gas.ss.getSheetByName('Requests'), H = t._data[0]; t._data.find(r => r[0] === id)[H.indexOf('SubmittedAt')] = new Date(at); ctx.onEdit({ range: { getSheet: () => t } }); return id; };
   const inWin = mk('شهري', '2027-01-16T08:00:00Z'), after = mk('شهري', '2027-01-22T08:00:00Z'), before = mk('شهري', '2027-02-03T08:00:00Z'), em = mk('طارئ', '2027-01-22T08:00:00Z');
   const by = Object.fromEntries(api(p, 'getRequests', {}).map(r => [r.id, r]));
@@ -3550,6 +3608,46 @@ test('option B: cancel the new request as a duplicate — the remaining keeps sh
   // القديم ما زال قابلاً للإرسال بالمتبقي
   const full = api(p, 'getRequestItemsFull', old);
   assert.equal(full.items.find(i => i.item === 'DENTAL FLOSS').remainingQty, 7);
+});
+
+test('duplicates: an older unsent request whose items a newer request covers is flagged, compared, then cancelled and linked to the newer one', () => {
+  const { api, login, gas } = boot();
+  const n = login('سارة', '1111'), p = login('علي', '3333');
+  const mk = items => api(n, 'createRequest', { clinic: 'عيادة الأسنان 1', doctor: 'د. خالد', type: 'شهري', items }).id;
+  const old = mk([{ name: 'PROPHY PASTE', qty: 4 }, { name: 'DENTAL FLOSS', qty: 10 }]);
+  const lone = mk([{ name: 'MICRO BRUSH FINE', qty: 2 }]);
+  const neu = mk([{ name: 'DENTAL FLOSS', qty: 10 }, { name: 'PROPHY PASTE', qty: 4 }]);
+  const partial = mk([{ name: 'DENTAL FLOSS', qty: 3 }]);
+  // البطاقة: السابق عليه شارة «مكرر» مربوطة بالأحدث المطابق تماماً
+  const list = api(p, 'getRequests', {});
+  assert.deepEqual(list.find(x => x.id === old).dupBy, { id: neu, match: 'exact' });
+  assert.equal(list.find(x => x.id === neu).dupBy, null);
+  assert.equal(list.find(x => x.id === lone).dupBy, null);
+  // المراجعة: المطابقة والمقارنة صنفاً صنفاً
+  const f = api(p, 'findDuplicates', old);
+  assert.ok(f.canCancel);
+  const c = f.candidates.find(x => x.id === neu);
+  assert.equal(c.match, 'exact'); assert.ok(c.newer); assert.equal(c.same.length, 2);
+  const cp = f.candidates.find(x => x.id === partial);
+  assert.equal(cp.match, 'partial'); assert.deepEqual(cp.less.map(x => x.item), ['DENTAL FLOSS']);
+  throwsCode(() => api(n, 'cancelReplacedBy', old, neu, ''), 'ERR_FORBIDDEN');
+  throwsCode(() => api(p, 'cancelReplacedBy', old, '', ''), 'ERR_LINK_REQUIRED');
+  throwsCode(() => api(p, 'cancelReplacedBy', neu, old, ''), 'ERR_DUP_NOT_NEWER');
+  throwsCode(() => api(p, 'cancelReplacedBy', old, partial, ''), 'ERR_DUP_NOT_COVERED:items=PROPHY%20PASTE|DENTAL%20FLOSS');
+  const res = api(p, 'cancelReplacedBy', old, neu.toLowerCase(), 'رفعته الممرضة مرة ثانية');
+  assert.deepEqual([res.cancelled, res.keep], [old, neu]);
+  const r = rows(gas, 'Requests').find(x => x.RequestID === old);
+  assert.equal(r.Status, 'ملغي'); assert.equal(r.DuplicateOf, neu);
+  assert.match(r.CancelReason, new RegExp('^مكرر — حلّ محله الطلب الأحدث ' + neu));
+  assert.ok(api(n, 'getRequestDetail', neu).comments.some(x => x.message.includes('الطلب السابق ' + old + ' أُلغي لأنه مكرر')));
+  assert.equal(api(p, 'getRequests', {}).find(x => x.id === neu).status !== 'ملغي', true);
+  // بدأ شحنه → ما يُلغى كمكرر
+  const d = login('د. خالد', '4444');
+  const o2 = mk([{ name: 'PROPHY PASTE', qty: 1 }]), n2 = mk([{ name: 'PROPHY PASTE', qty: 1 }]);
+  api(d, 'doctorReview', o2, 'اعتمد', '', [], [{ item: 'PROPHY PASTE', qty: 1 }]);
+  api(p, 'dispatchItems', o2, [{ name: 'PROPHY PASTE', qty: 1 }]);
+  assert.equal(api(p, 'getRequests', {}).find(x => x.id === o2).dupBy, null);
+  assert.throws(() => api(p, 'cancelReplacedBy', o2, n2, ''));
 });
 
 test('cancel the remaining of a partially sent request with a reason, linked to the new request that carries it', () => {

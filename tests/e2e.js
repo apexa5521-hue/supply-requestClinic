@@ -1242,6 +1242,27 @@ function log(msg) { console.log('  ✔ ' + msg); }
   await page.keyboard.press('Escape');
   await logout(page);
 
+  // ---------- المكرر: طلب سابق قيد التجهيز وجاء بعده طلب بنفس الأصناف → شارة «مكرر» ومقارنة ثم إلغاء السابق مربوطاً بالجديد ----------
+  await login(page, 'سارة', '1111');
+  const [dOld, dNew] = await page.evaluate(async () => {
+    const mk = q => call('createRequest', { clinic: 'Sterilization', branch: 'جدة', type: 'شهري', items: [{ name: 'MICRO BRUSH FINE', qty: q }, { name: 'Etchant Blue Tip', qty: 2 }] }).then(r => r.id);
+    const a = await mk(5); const b = await mk(6); return [a, b];
+  });
+  await logout(page);
+  await login(page, 'علي', '3333');
+  await openView(page, 'requests');
+  await page.click('.chip[data-g="all"]');
+  await page.waitForSelector('.req[data-rid="' + dOld + '"] .dup-tag');
+  expect(dOld !== dNew && (await page.textContent('.req[data-rid="' + dOld + '"] .dup-tag')).includes(dNew) && !(await page.$('.req[data-rid="' + dNew + '"] .dup-tag')), 'the older request is flagged «duplicate» of the newer one with the same items');
+  await page.click('.req[data-rid="' + dOld + '"] .dup-tag');
+  await page.waitForSelector('.modal [data-dupx="replaced"]');
+  expect((await page.textContent('.modal .dup-cand')).includes('يغطي كل الأصناف') && await page.locator('.modal .dup-cmp tr.ok').count() === 2, 'review window compares the items side by side (newer covers every item)');
+  await shot(page, 'duplicate-review');
+  await page.click('.modal [data-dupx="replaced"]');
+  expect(await toastHas(page, 'أُلغي ' + dOld + ' كمكرر'), 'older request cancelled as a duplicate, linked to the newer one');
+  expect(await page.evaluate(id => { const t = __gas.dump('Requests'), h = t[0]; const r = t.find(x => x[0] === id); return r[h.indexOf('Status')] + '|' + r[h.indexOf('DuplicateOf')]; }, dOld) === 'ملغي|' + dNew, 'status cancelled and DuplicateOf = the newer request');
+  await logout(page);
+
   // ---------- حالة كل صنف داخل الطلبية + التراجع عن خطوة بالسبب ----------
   await login(page, 'سارة', '1111');
   const stId = await page.evaluate(() => call('createRequest', { clinic: 'Sterilization', branch: 'الرياض', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 2 }, { name: 'DENTAL FLOSS', qty: 4 }] }).then(r => r.id));
@@ -1271,6 +1292,30 @@ function log(msg) { console.log('  ✔ ' + msg); }
   expect(await toastHas(page, 'سُجّلت الطلبية الخارجية'), 'order recorded and the item status updated automatically');
   await page.waitForFunction(id => (document.querySelector('#exp-' + id + ' .item-st[data-item="DENTAL FLOSS"]') || {}).value === 'بانتظار المندوب', stId, { timeout: 15000 });
   expect(await page.inputValue('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]') === 'بانتظار المندوب' && await page.inputValue('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]') === '', 'each item keeps its own status');
+  // «جاري البحث عن مورد»: صنف غير متوفر بمستودعنا — بدون طلبية، وشارة على البطاقة
+  await openSt();
+  await page.selectOption('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]', 'جاري البحث عن مورد');
+  await page.waitForFunction(id => /نبحث له عن مورد/.test((document.querySelector('[data-rid="' + id + '"]') || {}).textContent || ''), stId, { timeout: 15000 });
+  expect(!(await page.$('.modal #eqOk')) && await page.inputValue('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]') === 'جاري البحث عن مورد', '«sourcing a supplier» is set without an order and the card shows it');
+  // ثم اتفقوا مع المورد: «بانتظار المندوب» → النافذة → رفع ملف Excel بدل التعبئة اليدوية
+  await openSt();
+  await page.selectOption('#exp-' + stId + ' .item-st[data-item="PROPHY PASTE"]', 'بانتظار المندوب');
+  await page.waitForSelector('.modal #eqxUp');
+  {
+    const day = new Date(Date.now() + 6 * 864e5).toISOString().slice(0, 10);
+    const b64 = await page.evaluate(([id, d]) => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]);
+      fr.readAsDataURL(xlsxBook([{ name: 'x', head: EQX_HEAD(), rows: [[id, 'PROPHY PASTE', 2, 'مورد إكسل', '0509998888', d, 'من الملف']] }])); }), [stId, day]);
+    const fp = path.join(OUT, 'ext-orders-upload.xlsx'); fs.writeFileSync(fp, Buffer.from(b64, 'base64'));
+    const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('.modal #eqxUp')]);
+    await fc.setFiles(fp);
+    await page.waitForSelector('.modal #eqxOk');
+    expect((await page.textContent('.modal .eqx-tbl')).includes('مورد إكسل'), 'the Excel lines are previewed before saving');
+    await shot(page, 'ext-order-excel');
+    await page.click('.modal #eqxOk');
+    expect(await toastHas(page, 'تسجلت 1 طلبية خارجية'), 'Excel upload records the external order');
+    await page.waitForFunction(id => (document.querySelector('#exp-' + id + ' .item-st[data-item="PROPHY PASTE"]') || {}).value === 'بانتظار المندوب', stId, { timeout: 15000 });
+    expect(await page.evaluate(() => __gas.dump('ExtOrders').some(r => r.includes('مورد إكسل') && r.includes('0509998888'))), 'order saved with supplier and phone from the file');
+  }
   await openSt();
   await page.selectOption('#exp-' + stId + ' .item-st[data-item="DENTAL FLOSS"]', 'قيد التجهيز');
   await page.waitForSelector('.modal #rvReason');
@@ -1594,6 +1639,30 @@ function log(msg) { console.log('  ✔ ' + msg); }
   expect(await toastHas(page, 'تم حفظ المستخدم'), 'doctor account saved with its new doctor');
   await page.waitForFunction(() => /Dr\. Thunayan/.test(document.getElementById('uTable').textContent));
   expect(await page.evaluate(() => __gas.dump('Doctors').some(r => r[0] === 'Dr. Thunayan')), 'the doctor was added to the Doctors sheet, linked to the account');
+  // إسناد طلب معلّق «بحاجة استلام» لممرضة أخرى — صاحبته مشت وانحذف حسابها
+  const raId = await page.evaluate(async () => {
+    const adm = (await __api(null, 'login', ['المدير', '1234'])).token;
+    await __api(adm, 'createUser', [{ name: 'ممرضة مشت', password: '7171', role: 'ممرضة', clinic: 'عيادة الأسنان 1' }]);
+    const x = (await __api(null, 'login', ['ممرضة مشت', '7171'])).token;
+    // د. نورة بلا حساب: يُشحن بدون مراجعة الطبيب (كلمة سر د. خالد تتغير في اختبار سابق)
+    const id = (await __api(x, 'createRequest', [{ clinic: 'عيادة الأسنان 1', doctor: 'د. نورة', type: 'شهري', items: [{ name: 'PROPHY PASTE', qty: 7 }] }])).id;
+    // حالة «وصل الفرع · بحاجة استلام» مغطاة في اختبار الوحدة — هنا طلب معلّق قبل الشحن
+    await __api(adm, 'deleteUser', ['ممرضة مشت']);
+    return id;
+  });
+  await openView(page, 'requests');
+  await page.click('.chip[data-g="all"]');
+  await page.waitForSelector('[data-rid="' + raId + '"] [data-act="reqAssign"]');
+  await page.click('[data-rid="' + raId + '"] [data-act="reqAssign"]');
+  await page.waitForSelector('.modal #raTo option[value="سارة"]', { state: 'attached' });
+  expect((await page.textContent('.modal .alert')).includes('حسابه محذوف'), 'assign window says the owner account was deleted');
+  await page.selectOption('.modal #raTo', 'سارة');
+  await shot(page, 'request-assign');
+  await page.click('.modal #raOk');
+  expect(await toastHas(page, 'أُسند ' + raId + ' إلى سارة'), 'stuck request assigned to another nurse');
+  expect(await page.evaluate(id => { const t = __gas.dump('Requests'), h = t[0]; const r = t.find(x => x[0] === id); return r[h.indexOf('Nurse')] + '|' + r[h.indexOf('TransferredFrom')]; }, raId) === 'سارة|ممرضة مشت', 'request now belongs to the new nurse, transferred-from kept');
+  await openView(page, 'users');
+  await page.waitForSelector('#uTable table');
   // مدير فرع: الأدمن يحدد فرعه، وهو يرى فرعه فقط (مشاهدة)
   await page.click('[data-act="userNew"]');
   await page.fill('#uName', 'مدير جدة');
