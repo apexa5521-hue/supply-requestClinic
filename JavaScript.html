@@ -10656,7 +10656,7 @@ procCard=function(r) {
     mxTake(old,'.req-main>.check')+
     '<div class="mx-request-identity"><div class="mx-request-idline"><strong class="req-id">'+esc(r.id)+'</strong>'+badge(r.status,r)+'</div>'+
       whoLine(r)+'<div class="mx-request-meta">'+branchTag(r.branch)+'<span>'+icon('package','i-sm')+esc(t('items_count',{n:r.itemCount||0}))+'</span><span>'+icon('clock','i-sm')+esc(relTime(r.submittedAt||r.date))+'</span></div>'+
-      '<div class="mx-request-tags">'+typeTag(r.type,r.exempt)+bdTag(r)+arrivedTag(r)+(typeof dupTag==='function'?dupTag(r):'')+noteTags(r)+'</div></div>'+
+      '<div class="mx-request-tags">'+typeTag(r.type,r.exempt)+bdTag(r)+arrivedTag(r)+dupTag(r)+srcTag(r)+noteTags(r)+'</div></div>'+
     '<div class="mx-request-route">'+mxJourney(r)+shipTrack(r)+'</div>'+
     '<button type="button" class="btn btn-primary mx-detail-button" data-act="detail" data-id="'+esc(r.id)+'">'+esc(t('details'))+icon('chevr','i-sm flip')+'</button></div>'+
     (r.slaLate?slaTag(r):'')+cancelBox(r)+(actions?actions.outerHTML:'')+(expanded?expanded.outerHTML:'')+'</article>';
